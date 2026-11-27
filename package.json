@@ -1,0 +1,19 @@
+{
+  "name": "proofnews",
+  "private": true,
+  "version": "0.1.0",
+  "workspaces": [
+    "apps/*",
+    "packages/*",
+    "contracts"
+  ],
+  "scripts": {
+    "dev:web": "npm run dev -w @proofnews/web",
+    "dev:api": "npm run dev -w @proofnews/api",
+    "build": "npm run build -w @proofnews/web && npm run typecheck -w @proofnews/api && npm run compile -w @proofnews/contracts",
+    "test:contracts": "npm run test -w @proofnews/contracts"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}

@@ -1,0 +1,15 @@
+{
+  "name": "@proofnews/verdict",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "zod": "^3.25.36"
+  },
+  "devDependencies": {
+    "typescript": "^5.8.3"
+  }
+}

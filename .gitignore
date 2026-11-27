@@ -1,0 +1,13 @@
+node_modules/
+dist/
+build/
+.env
+.env.local
+.env.*.local
+coverage/
+contracts/cache/
+contracts/artifacts/
+contracts/typechain-types/
+*.tsbuildinfo
+.DS_Store
+supabase/.temp/

@@ -1,0 +1,15 @@
+{
+  "name": "@proofnews/canonical",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "ethers": "^6.14.3"
+  },
+  "devDependencies": {
+    "typescript": "^5.8.3"
+  }
+}
