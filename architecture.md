@@ -1,6 +1,6 @@
 # ProofNews — Architecture logicielle
 
-Document de conception. Il s’appuie sur `synthese-fonctionnelle.md` et sur le choix d’équipe : React (PWA), Node.js, Supabase (PostgreSQL, Auth, Storage), LLM, blockchain EVM.
+Document de conception. Il s’appuie sur `synthese-fonctionnelle.md` et sur le choix d’équipe : React (PWA), backend **Node.js + Rust**, Supabase (PostgreSQL, Auth, Storage), LLM, blockchain EVM.
 
 Les exigences viennent du cahier. Les choix de conception sont marqués **AD-** (architecture decision). Ils ne créent aucune fonction hors cahier.
 
@@ -12,14 +12,15 @@ Le texte des sections 9 à 14 du cahier n’est toujours pas disponible. Là où
 
 | ID | Décision | Motif |
 | --- | --- | --- |
-| AD-01 | Frontend **React + Vite**, installable (PWA). Backend **Node.js**. Données, comptes et fichiers dans **Supabase**. | Choix d’équipe. Le cahier 3 autorise React ou Next.js, Python ou Node.js. La figure 8 (Next.js + FastAPI) n’est pas retenue. |
+| AD-01 | Frontend **React + Vite**, installable (PWA). Backend **Node.js + Rust**. Données, comptes et fichiers dans **Supabase**. | Choix d’équipe. Le cahier 3 autorise React ou Next.js, Python ou Node.js. La figure 8 (Next.js + FastAPI) n’est pas retenue. |
 | AD-02 | Le navigateur ne parle qu’à l’API métier pour les analyses. Supabase Auth est utilisé pour l’identité. La clé `service_role` reste sur le serveur. | Les clés LLM, recherche et relayeur, le contrôle SSRF et les règles de verdict ne peuvent pas s’exécuter dans le client (BNF-SEC, SEC-014). |
-| AD-03 | File d’analyses dans PostgreSQL (`analysis_jobs`). Worker dans le **même processus** que l’API pour le MVP. | Le cahier 3 (§18.4) accepte un worker dans le même processus. La reprise après redémarrage (BNF-DISP-03) interdit une file seulement en mémoire. |
+| AD-03 | File d’analyses dans PostgreSQL (`analysis_jobs`). Node insère le job. Le worker est le processus Rust `proofnews-engine`. | La reprise après redémarrage (BNF-DISP-03) interdit une file seulement en mémoire. Le §18.4 permettait un worker dans le processus de l’API ; l’équipe le sépare pour isoler le pipeline, sans changer la file. |
 | AD-04 | Trois ports stables : `LlmClient`, `SearchClient`, `ChainService`. Le métier ne connaît pas le fournisseur. | BNF-MAIN-01 et BNF-MAIN-02. |
 | AD-05 | Les règles RG-011 à RG-014 et la formule RG-013 sont du code déterministe, testé sans réseau. Le LLM propose, ce code tranche. | BF-013. |
 | AD-06 | Réseau configurable. **Défaut proposé : Sepolia.** Amoy reste un repli. | V-01 et cahier 3. D-01 n’est pas encore signée par l’équipe : un changement de chaîne ne change pas le code métier. |
 | AD-07 | PWA = manifeste + service worker de coque applicative. Aucune analyse hors ligne. | Demande d’équipe. Le cahier exige une interface légère et tolérante aux coupures (BNF-NET), pas un mode déconnecté. |
 | AD-08 | Schéma de données du MVP **et** des fonctions Should (image, historique, partage, domaines de confiance). Vidéo, signalement et annotation : tables plus tard. | Évite une migration au milieu des 48 h si l’image ou le partage sont gardés. N’engage pas à les développer. |
+| AD-09 | **Node.js** sert l’API, l’identité et les lectures métier. **Rust** exécute le pipeline d’analyse (normalisation, IA, recherche, règles, empreinte, ancrage). Les deux processus lisent la même base. Aucun appel LLM ni signature blockchain depuis Node. | Les règles et le hash doivent avoir une seule implémentation (BF-013, RG-006). Les séparer du HTTP évite de les réécrire dans l’API. |
 
 ---
 
@@ -29,25 +30,27 @@ Le texte des sections 9 à 14 du cahier n’est toujours pas disponible. Là où
 Navigateur (PWA React)
         |  HTTPS, jeton Supabase
         v
-API Node.js  ---- worker (même processus) ---- jobs PostgreSQL
-        |                 |            |              |
-        |                 |            |              +-- SearchClient --> API recherche + pages web
-        |                 |            +-- LlmClient --> fournisseur LLM
-        |                 +-- ChainService --> RPC testnet --> ProofRegistry
-        |
-        +-- Supabase Auth (inscription, session)
-        +-- PostgreSQL (métier, RLS)
-        +-- Storage (fichiers image / vidéo, 30 jours)
+API Node.js                         Moteur Rust (proofnews-engine)
+  comptes, quotas, historique         ingestion, LLM, recherche
+  partage, admin, lectures            règles de verdict, hash, ancrage
+        |                                      |
+        +----------- PostgreSQL (analysis_jobs) +
+        |                                      |
+        +-- Supabase Auth                      +-- SearchClient, LlmClient
+        +-- Storage (fichiers)                 +-- RPC testnet --> ProofRegistry
 ```
+
+Node ne appelle pas Rust en direct. Il crée une ligne `analysis_jobs`. Le moteur prend le verrou, écrit le résultat, puis l’API le relit.
 
 Conteneurs déployables :
 
-| Conteneur | Rôle | Ne contient pas |
-| --- | --- | --- |
-| `web` | Écrans, suivi, résultat, vérification, coque PWA | Clé d’API, clé privée, logique de verdict |
-| `api` | HTTP, autorisation, quotas, pipeline, worker | Session en mémoire (BNF-SCAL-01) |
-| Supabase | Utilisateurs Auth, PostgreSQL, fichiers, RLS | Appels LLM, signature blockchain |
-| Contrat `ProofRegistry` | Registre d’empreintes en ajout seulement | Donnée personnelle, contenu, URL en clair |
+| Conteneur | Runtime | Rôle | Ne contient pas |
+| --- | --- | --- | --- |
+| `web` | navigateur | Écrans, suivi, résultat, vérification, coque PWA | Clé d’API, clé privée, logique de verdict |
+| `api` | Node.js | HTTP, autorisation, quotas, dépôt du job, lectures | Pipeline, appel LLM, signature blockchain, session en mémoire |
+| `engine` | Rust | Worker : normalisation, IA, recherche, verdict, empreinte, ancrage | Routes publiques, écran, gestion de compte |
+| Supabase | — | Utilisateurs Auth, PostgreSQL, fichiers, RLS | Appels LLM, signature blockchain |
+| Contrat `ProofRegistry` | EVM | Registre d’empreintes en ajout seulement | Donnée personnelle, contenu, URL en clair |
 
 Hébergement de démo, conforme aux options du §18.4 : site statique, API sur une offre à réveiller avant la démo, Supabase pour la base et les fichiers. Docker Compose en local (BNF-PORT-03) : API, Supabase local ou projet cloud de dev, nœud Hardhat.
 
@@ -62,14 +65,17 @@ hack5000/
   synthese-fonctionnelle.md
   architecture.md
   apps/web/                 React, Vite, React Router
-  apps/api/                 Node.js, routes, worker, modules
-  packages/verdict/         RG-011 à RG-014, RG-013, schémas JSON partagés
-  packages/canonical/       document canonique + keccak256
+  apps/api/                 Node.js : HTTP, comptes, dépôt des jobs, lectures
+  packages/verdict/         Schémas JSON (Zod) pour l’API. Pas le calcul des règles
+  packages/canonical/       Forme du document côté TypeScript. Pas le hash de production
+  crates/verdict/           Rust : RG-011 à RG-014 et RG-013
+  crates/canonical/         Rust : JSON canonique et keccak256
+  crates/engine/            Rust : binaire worker
   contracts/                Solidity, Hardhat, tests du registre
   supabase/migrations/      schéma et politiques RLS
 ```
 
-`packages/verdict` et `packages/canonical` n’ont aucune entrée-sortie. Les tests du cahier (règles exhaustives, extraits retrouvés dans la source) s’y branchent.
+Les règles et le hash n’existent qu’une fois, en Rust. Les paquets TypeScript décrivent les JSON que l’API valide après coup.
 
 ---
 
@@ -77,21 +83,22 @@ hack5000/
 
 Chaque module du document fonctionnel a un propriétaire côté serveur. Les flèches sont des appels, pas des accès croisés aux tables.
 
-| Module fonctionnel | Module logiciel | Dépend de |
-| --- | --- | --- |
-| M1 Comptes | Supabase Auth + `profiles` + middleware de jeton | — |
-| M2 Soumission, suivi | `submission`, `jobs` | Auth, quotas, empreinte |
-| M3 Lien, texte | `ingest/link`, `ingest/text` | M2 |
-| M3 Image, vidéo | `ingest/image`, `ingest/video` | M2, Storage, LlmClient. Hors chemin critique |
-| M4 Extraction | `pipeline` + `LlmClient` | M3 |
-| M5 Recherche | `SearchClient` + liste `trusted_domains` | M4 |
-| M6 Verdict, confiance | `packages/verdict` puis rédaction via `LlmClient` | M5 |
-| M7 Page de preuves | lecture API + écrans `web` | M6 |
-| M8 Historique, partage | `history`, `share` | M1, analyse terminée |
-| M9 Ancrage, vérification | `ChainService`, `packages/canonical` | M6 figé |
-| M10 Admin, contestation | routes `admin` ; signalement reporté | M1 rôle ADMIN |
+| Module fonctionnel | Où l’écrire | Module logiciel | Dépend de |
+| --- | --- | --- | --- |
+| M1 Comptes | Node.js | Supabase Auth + `profiles` + `auth/middleware` | — |
+| M2 Soumission, suivi | Node.js pour déposer et lire ; Rust pour traiter | `submission`, `jobs` ; exécution dans `crates/engine` | Auth, quotas |
+| M3 Lien, texte, image, vidéo | Rust | `crates/engine` ingest | M2 |
+| M4 Extraction | Rust | `LlmClient` dans `crates/engine` | M3 |
+| M5 Recherche | Rust | `SearchClient` dans `crates/engine` | M4 |
+| M6 Verdict, confiance | Rust | `crates/verdict`, puis rédaction via `LlmClient` | M5 |
+| M7 Page de preuves | Node.js + React | routes de lecture, écrans `web` | M6 déjà enregistré |
+| M8 Historique, partage | Node.js | `share`, routes historique | M1, analyse terminée |
+| M9 Ancrage, vérification | Rust | `ChainService` et `crates/canonical` | M6 figé |
+| M10 Admin, contestation | Node.js | routes `admin` | M1 rôle ADMIN |
 
-### Pipeline (worker)
+### Pipeline (worker Rust)
+
+Les étapes ci-dessous s’exécutent dans `crates/engine`. Node se limite à créer le job et à exposer l’état.
 
 États persistés, identiques au cahier : `EN_ATTENTE`, `EN_COURS`, `VERDICT_PRODUIT`, `ANCRAGE_EN_ATTENTE`, `ANCREE`, `ECHEC`.
 
@@ -109,7 +116,7 @@ job EN_ATTENTE
         niveau N1–N4 lu dans trusted_domains (défaut N4)
         LlmClient.confronter()
         rejeter toute relation dont l'extrait n'est pas dans le texte stocké
-  -> packages/verdict applique RG-011 à RG-014 et RG-013
+  -> crates/verdict applique RG-011 à RG-014 et RG-013
   -> LlmClient.rediger() ; si le code et le LLM divergent, le code gagne, journal
   -> VERDICT_PRODUIT
   -> ChainService.anchor()
@@ -259,7 +266,7 @@ Tâche quotidienne : vider `submissions.texte` et supprimer l’objet Storage ap
 
 ## 8. Intelligence artificielle
 
-`LlmClient` expose trois opérations, chacune avec un schéma JSON versionné dans `packages/verdict` :
+`LlmClient` est implémenté dans `crates/engine`. Node ne l’appelle pas. Les schémas JSON de contrôle côté API restent dans `packages/verdict` (Zod). Le moteur valide les mêmes formes avec serde avant d’écrire en base.
 
 | Opération | Entrée | Sortie |
 | --- | --- | --- |
@@ -302,7 +309,7 @@ JSON à clés triées, encodage stable, sans sel et sans texte brut :
 
 `analysisId`, `version`, `langue`, `modele`, `versionInvite`, `verdictGlobal`, `score`, affirmations ordonnées par `rang` (texte, vérifiable, code, explication), sources ordonnées par URL (niveau, empreinte du texte), preuves (relation, extrait).  
 `analysisHash = keccak256(octets canoniques)`.  
-Ce choix est remplaçable le jour où le §11.4 est fourni : seul `packages/canonical` change, plus le script de vérification indépendante.
+Ce choix est remplaçable le jour où le §11.4 est fourni : seul `crates/canonical` change. Le script de vérification indépendante utilise cette même caisse, pas une seconde implémentation dans l’API Node.
 
 `ChainService.anchor` lit l’analyse figée, construit le document, écrit `fingerprints`, envoie `register`, attend la confirmation, écrit `chain_txs`, passe à `ANCREE`. Échec réseau ou gas : `ANCRAGE_EN_ATTENTE`. Un résultat n’est jamais étiqueté ancré sans `tx_hash` confirmé.
 
@@ -322,11 +329,11 @@ Tests du contrat avant la démo : enregistrement, second enregistrement refusé,
 | Mots de passe | Gérés par Supabase Auth (hachage dédié). Longueur minimale 10 si le projet Auth le permet (SEC-002, Should) |
 | Session | Jeton court, renouvellement rotatif, révocation à la déconnexion. Cookie ou stockage selon le client Supabase, jamais de secret dans l’URL |
 | Autorisation | Refus par défaut. Chaque lecture d’analyse compare `user_id` au `sub` du jeton, ou le rôle ADMIN. Vérificateur : seulement quand BF-021 existera |
-| SSRF | Résolution DNS et refus des adresses privées, loopback et lien-local avant chaque requête ; 5 redirections maximum ; schéma HTTP(S) seulement |
+| SSRF | Dans le moteur Rust, avant chaque récupération de page : refus des adresses privées, loopback et lien-local ; 5 redirections maximum ; schéma HTTP(S) seulement |
 | Fichiers | Type par signature, taille max, pas de contenu actif. Bucket privé |
 | Abus | 5 échecs de connexion : verrouillage Auth. Quota 20/jour/compte. Limitation de débit sur `POST /analyses` et l’inscription |
 | Injection d’invite | Le texte soumis est une donnée, pas une instruction. Le simulateur de tests inclut les 2 cas du jeu GS. Les règles de verdict restent hors du modèle |
-| Secrets | `.env` hors dépôt. Clé relayeur, clé LLM, clé recherche, `service_role` uniquement sur l’API |
+| Secrets | `.env` hors dépôt. Clé relayeur, clé LLM et clé recherche uniquement dans le moteur Rust. `service_role` sur l’API et sur le moteur, jamais dans le navigateur |
 | Journal | Connexion, suppression, action admin, divergence LLM / règles. Mots de passe exclus |
 | Données | Consentement enregistré. Notice avant envoi. Pas de profil des tiers mentionnés dans un message. Démo hackathon sur contenus fictifs ou publics tant que D-13 et D-22 ne sont pas closes |
 | Contrat | Relayeur unique, pas de fonction de modification ni de suppression, compilation et version figées, test d’appel par un tiers |
@@ -336,14 +343,12 @@ Tests du contrat avant la démo : enregistrement, second enregistrement refusé,
 ## 11. Déploiement et exécution locale
 
 ```text
-docker compose up
-  api        Node, worker inclus, port 4000
-  web        Vite, port 5173, proxy /api
-  supabase   Postgres, Auth, Storage (stack locale ou projet cloud)
-  hardhat    nœud de test pour les tests du contrat
+npm run dev:web       Vite, port 5173
+npm run dev:api       Node, port 4000
+cargo run -p proofnews-engine
 ```
 
-Variables : `SUPABASE_URL`, `SUPABASE_ANON_KEY` (web), `SUPABASE_SERVICE_ROLE` (api), `LLM_PROVIDER`, `LLM_API_KEY`, `SEARCH_API_KEY`, `RPC_URL`, `CHAIN_ID`, `RELAYER_PRIVATE_KEY`, `CONTRACT_ADDRESS`, `DAILY_ANALYSIS_CAP`.
+Variables web : `VITE_SUPABASE_URL`, `VITE_SUPABASE_ANON_KEY`. Variables API : `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE`, `PORT`. Variables moteur : `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE`, `LLM_PROVIDER`, `LLM_API_KEY`, `SEARCH_API_KEY`, `RPC_URL`, `CHAIN_ID`, `RELAYER_PRIVATE_KEY`, `CONTRACT_ADDRESS`. `DAILY_ANALYSIS_CAP` est lu par l’API au dépôt du job.
 
 Démo : mêmes briques sur les offres gratuites du cahier. Réveiller l’API avant le passage (mise en veille). Jeu de résultats précalculés chargé en base si un fournisseur tombe (BNF-DISP-01), marqués comme tels à l’écran pour ne pas les présenter comme une analyse en direct.
 
@@ -384,5 +389,5 @@ Ils ne bloquent pas le squelette ci-dessus. Ils bloquent un choix local.
 | D-04 invité | Non inclus | Jeton limité + quota IP |
 | D-11 liste des domaines | Table vide au départ, fichier de seed à fournir par l’équipe | Qualité des verdicts, pas la structure |
 | D-14 confirmation e-mail | Laissée au réglage Supabase, facultative en démo | Parcours d’inscription |
-| §11.4 document canonique | Recommandation de la section 9 | Un seul paquet à remplacer |
+| §11.4 document canonique | Recommandation de la section 9 | Un seul paquet Rust à remplacer, `crates/canonical` |
 | D-13 / D-22 juridique | Démo en données fictives | Interdit un déploiement public, pas le développement |

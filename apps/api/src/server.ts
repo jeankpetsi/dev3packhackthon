@@ -1,3 +1,5 @@
+// Node.js. Point d'entrée HTTP : sécurité des en-têtes, corps JSON, santé.
+// Le pipeline d'analyse (IA, recherche, verdict, ancrage) tourne dans crates/engine.
 import cors from "cors";
 import dotenv from "dotenv";
 import express from "express";

@@ -1,3 +1,5 @@
+// Node.js. Aide de développement pour inspecter une forme JSON.
+// Le hash enregistré et vérifié en production est calculé par crates/canonical, dans le moteur Rust.
 import { keccak256, toUtf8Bytes } from "ethers";
 
 export function canonicalize(value: unknown): string {

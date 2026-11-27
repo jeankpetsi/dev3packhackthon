@@ -1,3 +1,5 @@
+// Node.js. Schémas Zod pour valider le JSON déjà produit avant de le renvoyer au client.
+// Le calcul des règles RG-011 à RG-014 et du score RG-013 est dans crates/verdict. Ne pas le recopier ici.
 import { z } from "zod";
 
 export const verdictCodes = ["V1", "V2", "V3", "V4", "V5", "V6"] as const;
