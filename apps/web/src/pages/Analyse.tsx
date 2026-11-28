@@ -12,6 +12,7 @@ import {
   type Preuve,
   type Relation,
 } from "../lib/preuves";
+import { useAuth } from "../lib/auth";
 
 const mentions = {
   ia: "Résultat produit avec l'aide de l'IA, fondé sur les sources disponibles à cette date, non définitif.",
@@ -20,6 +21,7 @@ const mentions = {
 
 export function Analyse() {
   const { id } = useParams();
+  const { session } = useAuth();
   const [preuve, setPreuve] = useState<Preuve | null>(null);
   const [suivi, setSuivi] = useState<{ etape: Etape; message: string } | null>(null);
   const [message, setMessage] = useState<string | null>(null);
@@ -30,7 +32,7 @@ export function Analyse() {
     let minuteur = 0;
 
     async function lire() {
-      const resultat = await chargerAnalyse(id!);
+      const resultat = await chargerAnalyse(id!, session?.access_token);
       if (!actif) return;
       if (resultat.kind === "preuve") {
         setPreuve(resultat.preuve);
@@ -58,7 +60,7 @@ export function Analyse() {
       actif = false;
       window.clearTimeout(minuteur);
     };
-  }, [id]);
+  }, [id, session?.access_token]);
 
   if (!id) return <p>Analyse manquante.</p>;
   if (suivi) {

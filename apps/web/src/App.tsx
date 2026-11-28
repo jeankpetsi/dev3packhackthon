@@ -1,4 +1,5 @@
 import { NavLink, Route, Routes } from "react-router-dom";
+import { useAuth } from "./lib/auth";
 import { Accueil } from "./pages/Accueil";
 import { Connexion } from "./pages/Connexion";
 import { Inscription } from "./pages/Inscription";
@@ -10,15 +11,26 @@ import { Compte } from "./pages/Compte";
 import { Admin } from "./pages/Admin";
 
 export function App() {
+  const { user, loading, signOut } = useAuth();
+
   return (
     <>
       <header>
         <strong>ProofNews</strong>
         <nav>
           <NavLink to="/">Accueil</NavLink>
-          <NavLink to="/historique">Historique</NavLink>
+          {user ? <NavLink to="/historique">Historique</NavLink> : null}
           <NavLink to="/compte">Compte</NavLink>
-          <NavLink to="/login">Connexion</NavLink>
+          {user ? (
+            <button type="button" onClick={() => void signOut()} disabled={loading}>
+              Déconnexion
+            </button>
+          ) : (
+            <>
+              <NavLink to="/login">Connexion</NavLink>
+              <NavLink to="/register">Inscription</NavLink>
+            </>
+          )}
         </nav>
       </header>
       <main>

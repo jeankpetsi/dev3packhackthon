@@ -1,22 +1,12 @@
-// Node.js. Dépôt, suivi, intégrité et preuve d'analyse (BF-004, BF-005, BF-017, BF-018).
+// Node.js. Lecture, relance, intégrité et fichier de preuve (BF-014, BF-017, BF-018).
+// Le dépôt POST /analyses et GET .../status sont dans http/routes.ts (M1–M2).
 import { Router, Request, Response } from "express";
-import { randomUUID } from "node:crypto";
-import { createClient, SupabaseClient } from "@supabase/supabase-js";
+import { SupabaseClient } from "@supabase/supabase-js";
 import { z } from "zod";
 import { canonicalize } from "@proofnews/canonical";
-import { analyseHash } from "@proofnews/canonical"; // à créer si pas exporté
+import { analysisHash as analyseHash } from "@proofnews/canonical";
 
 const router = Router();
-
-// Schémas validation
-const SubmitSchema = z.object({
-  type: z.enum(["LIEN", "TEXTE", "IMAGE"]),
-  url: z.string().url().optional(),
-  texte: z.string().optional(),
-  contexte: z.string().optional(),
-  consentement: z.literal(true),
-}).refine(d => d.type !== "LIEN" || !!d.url, { message: "URL requise pour type LIEN", path: ["url"] })
-  .refine(d => d.type !== "TEXTE" || !!d.texte, { message: "Texte requis pour type TEXTE", path: ["texte"] });
 
 const VerifySchema = z.object({
   contentHash: z.string().regex(/^0x[a-fA-F0-9]{64}$/),
@@ -37,158 +27,6 @@ async function withAuth(req: Request, res: Response, next: Function) {
   (req as any).user = user;
   next();
 }
-
-// POST /api/analyses — Dépôt lien/texte/image (BF-004)
-router.post("/analyses", withAuth, async (req: Request, res: Response) => {
-  const supabase = req.app.locals.supabase as SupabaseClient;
-  const user = (req as any).user;
-
-  // Validation
-  const parsed = SubmitSchema.safeParse(req.body);
-  if (!parsed.success) {
-    return res.status(422).json({ code: "VALIDATION_ERROR", message: "Données invalides", details: parsed.error.flatten() });
-  }
-  const { type, url, texte, contexte } = parsed.data;
-
-  // Quota journalier
-  const today = new Date().toISOString().split("T")[0];
-  const { data: counter } = await supabase
-    .from("quota_counters")
-    .select("nombre")
-    .eq("user_id", user.id)
-    .eq("jour", today)
-    .single();
-  const used = counter?.nombre ?? 0;
-  const { data: profile } = await supabase.from("profiles").select("quota_jour").eq("id", user.id).single();
-  const quota = profile?.quota_jour ?? 20;
-  if (used >= quota) {
-    return res.status(429).json({ code: "QUOTA_EXCEEDED", message: "Quota journalier atteint", details: { used, quota } });
-  }
-
-  // Contenu + hash
-  let contentHash: string;
-  let contentHashBrut: string;
-  let sel = randomUUID().replace(/-/g, "").slice(0, 32); // 16 octets hex
-  let storagePath: string | null = null;
-  let urlNormalisee: string | null = null;
-  let texteNormalise: string | null = null;
-
-  if (type === "LIEN" && url) {
-    // Normalisation URL (schéma/host lowercase, tracking params stripped)
-    const u = new URL(url);
-    u.hostname = u.hostname.toLowerCase();
-    const trackingParams = ["utm_source", "utm_medium", "utm_campaign", "utm_content", "utm_term", "fbclid", "gclid"];
-    trackingParams.forEach(p => u.searchParams.delete(p));
-    urlNormalisee = u.toString();
-    // Pour le hash brut (doublon 24h) : hash de l'URL normalisée sans sel
-    const { createHash } = await import("node:crypto");
-    contentHashBrut = "0x" + createHash("sha256").update(urlNormalisee).digest("hex").slice(0, 64);
-    // Hash avec sel pour l'ancrage
-    contentHash = "0x" + createHash("sha256").update(sel + urlNormalisee).digest("hex").slice(0, 64);
-  } else if (type === "TEXTE" && texte) {
-    // Normalisation texte : NFC, trim espaces
-    texteNormalise = texte.normalize("NFC").replace(/[ \t]+/g, " ").trim();
-    const { createHash } = await import("node:crypto");
-    contentHashBrut = "0x" + createHash("sha256").update(texteNormalise).digest("hex").slice(0, 64);
-    contentHash = "0x" + createHash("sha256").update(sel + texteNormalise).digest("hex").slice(0, 64);
-  } else {
-    // IMAGE - à implémenter plus tard (BF-008)
-    return res.status(501).json({ code: "NOT_IMPLEMENTED", message: "Type IMAGE non supporté encore" });
-  }
-
-  // Doublon 24h (même content_hash_brut, même user)
-  const { data: recent } = await supabase
-    .from("submissions")
-    .select("id, content_hash_brut, recu_le")
-    .eq("user_id", user.id)
-    .eq("content_hash_brut", contentHashBrut)
-    .gte("recu_le", new Date(Date.now() - 24*3600*1000).toISOString())
-    .order("recu_le", { ascending: false })
-    .limit(1)
-    .maybeSingle();
-  if (recent) {
-    // Retourne l'analyse existante si terminée
-    const { data: existingAnalysis } = await supabase
-      .from("analyses")
-      .select("id, statut")
-      .eq("submission_id", recent.id)
-      .single();
-    if (existingAnalysis && ["ANCREE", "VERDICT_PRODUIT"].includes(existingAnalysis.statut)) {
-      return res.status(200).json({ analysisId: existingAnalysis.id, duplicate: true });
-    }
-  }
-
-  // Insert submission
-  const { data: submission, error: subError } = await supabase
-    .from("submissions")
-    .insert({
-      user_id: user.id,
-      type,
-      url_normalisee: urlNormalisee,
-      texte: texteNormalise,
-      storage_path: storagePath,
-      contexte,
-      content_hash: contentHash,
-      content_hash_brut: contentHashBrut,
-      sel: Buffer.from(sel, "hex"),
-    })
-    .select()
-    .single();
-  if (subError) throw subError;
-
-  // Insert analyse
-  const { data: analysis, error: anError } = await supabase
-    .from("analyses")
-    .insert({
-      submission_id: submission.id,
-      user_id: user.id,
-      statut: "EN_ATTENTE",
-      etape: "RECEPTION",
-    })
-    .select()
-    .single();
-  if (anError) throw anError;
-
-  // Insert job pour le moteur
-  await supabase.from("analysis_jobs").insert({
-    analysis_id: analysis.id,
-    disponible_le: new Date().toISOString(),
-    tentatives: 0,
-  });
-
-  // Incrément quota
-  await supabase.from("quota_counters").upsert({
-    user_id: user.id,
-    jour: today,
-    nombre: used + 1,
-  });
-
-  // Audit
-  await supabase.from("audit_events").insert({
-    acteur_id: user.id,
-    action: "ANALYSIS_SUBMITTED",
-    cible: analysis.id,
-    details: { type, url: urlNormalisee ?? null },
-  });
-
-  res.status(202).json({ analysisId: analysis.id });
-});
-
-// GET /api/analyses/:id/status — Suivi étapes (BF-005)
-router.get("/analyses/:id/status", withAuth, async (req: Request, res: Response) => {
-  const supabase = req.app.locals.supabase as SupabaseClient;
-  const user = (req as any).user;
-  const { data, error } = await supabase
-    .from("analyses")
-    .select("statut, etape, cause_echec")
-    .eq("id", req.params.id)
-    .eq("user_id", user.id)
-    .single();
-  if (error || !data) {
-    return res.status(404).json({ code: "NOT_FOUND", message: "Analyse introuvable" });
-  }
-  res.json({ statut: data.statut, etape: data.etape, cause: data.cause_echec });
-});
 
 // GET /api/analyses/:id — Résultat complet (BF-014)
 router.get("/analyses/:id", withAuth, async (req: Request, res: Response) => {
@@ -252,23 +90,29 @@ router.post("/analyses/:id/verify", withAuth, async (req: Request, res: Response
     .eq("user_id", user.id)
     .single();
   if (!analysis) return res.status(404).json({ code: "NOT_FOUND", message: "Analyse introuvable" });
-  if (!analysis.fingerprints) return res.status(409).json({ code: "NOT_ANCHORED", message: "Analyse non ancrée" });
-
-  const fp = analysis.fingerprints;
+  const fp = (analysis as { fingerprint?: unknown[]; fingerprints?: unknown }).fingerprint?.[0]
+    ?? (analysis as { fingerprints?: unknown }).fingerprints;
+  if (!fp) return res.status(409).json({ code: "NOT_ANCHORED", message: "Analyse non ancrée" });
+  const record = fp as {
+    id?: string;
+    document: unknown;
+    analysis_hash: string;
+    content_hash: string;
+  };
   const parsed = VerifySchema.safeParse(req.body);
   if (!parsed.success) return res.status(422).json({ code: "VALIDATION_ERROR", details: parsed.error.flatten() });
 
   // Recalcul local du hash canonique
-  const docCanon = canonicalize(fp.document);
-  const computedHash = analyseHash(docCanon);
+  const docCanon = canonicalize(record.document);
+  const computedHash = analyseHash(record.document);
 
   // Compare avec hash stocké
-  const localMatch = computedHash.toLowerCase() === fp.analysis_hash.toLowerCase();
-  const contentMatch = parsed.data.contentHash.toLowerCase() === fp.content_hash.toLowerCase();
+  const localMatch = computedHash.toLowerCase() === record.analysis_hash.toLowerCase();
+  const contentMatch = parsed.data.contentHash.toLowerCase() === record.content_hash.toLowerCase();
 
   // Si on a une tx confirmée, on peut aussi checker on-chain (optionnel)
   let onChainStatus = "NON_VERIFIABLE";
-  const { data: tx } = await supabase.from("chain_txs").select("tx_hash, block_number, statut").eq("fingerprint_id", fp.id).single();
+  const { data: tx } = await supabase.from("chain_txs").select("tx_hash, block_number, statut").eq("fingerprint_id", record.id).single();
   if (tx && tx.statut === "CONFIRMED") {
     // TODO: Appel RPC get_record pour vérification complète
     onChainStatus = localMatch && contentMatch ? "INTEGRE" : "ALTEREE";
@@ -278,8 +122,8 @@ router.post("/analyses/:id/verify", withAuth, async (req: Request, res: Response
 
   res.json({
     resultat: onChainStatus,
-    analysisHash: fp.analysis_hash,
-    contentHash: fp.content_hash,
+    analysisHash: record.analysis_hash,
+    contentHash: record.content_hash,
     computedAnalysisHash: computedHash,
     localMatch,
     contentMatch,
@@ -308,9 +152,9 @@ router.get("/analyses/:id/preuve", withAuth, async (req: Request, res: Response)
 // Helpers
 function buildPreuveResponse(analysis: any) {
   // Transforme les données BDD en format preuve attendu par le frontend
-  const claimsMap = new Map(analysis.claims?.map((c: any) => [c.id, c]) ?? []);
-  const sourcesMap = new Map(analysis.sources?.map((s: any) => [s.id, s]) ?? []);
-  const verdictsMap = new Map(analysis.verdicts?.map((v: any) => [v.claim_id ?? "global", v]) ?? []);
+  const claimsMap = new Map<string, any>(analysis.claims?.map((c: any) => [c.id, c]) ?? []);
+  const sourcesMap = new Map<string, any>(analysis.sources?.map((s: any) => [s.id, s]) ?? []);
+  const verdictsMap = new Map<string, any>(analysis.verdicts?.map((v: any) => [v.claim_id ?? "global", v]) ?? []);
 
   const affirmations = (analysis.claims ?? []).map((c: any) => {
     const v = verdictsMap.get(c.id) ?? { code: "V6", explication: "", limites: "" };
