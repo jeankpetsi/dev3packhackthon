@@ -1,54 +1,29 @@
-body {
-  margin: 0;
-  font-family: Georgia, "Times New Roman", serif;
-  color: #1c1917;
-  background: #fafaf9;
+@import "tailwindcss";
+@import "@fontsource/inter/400.css";
+@import "@fontsource/inter/500.css";
+@import "@fontsource/inter/600.css";
+
+@custom-variant dark (&:where(.dark, .dark *));
+
+@theme {
+  --color-night: #101d35;
+  --color-action: #2563eb;
+  --color-signal: #06b6d4;
+  --color-paper: #f8fafc;
+  --font-sans: "Inter", ui-sans-serif, system-ui, sans-serif;
 }
 
-header, main {
-  max-width: 42rem;
-  margin: 0 auto;
-  padding: 1rem;
-}
+@layer base {
+  html {
+    @apply bg-paper font-sans text-night antialiased;
+  }
 
-nav {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0.75rem;
-}
+  .dark {
+    color-scheme: dark;
+  }
 
-.preuves h1 {
-  font-size: 1.6rem;
-  line-height: 1.3;
-}
-
-.pastille {
-  display: inline-block;
-  border: 2px solid currentColor;
-  border-radius: 0.25rem;
-  padding: 0 0.35rem;
-  font-family: sans-serif;
-  font-size: 0.85rem;
-}
-
-.verdict-V1 { color: #14532d; }
-.verdict-V2 { color: #3f6212; }
-.verdict-V3 { color: #854d0e; }
-.verdict-V4 { color: #9a3412; }
-.verdict-V5 { color: #7f1d1d; }
-.verdict-V6 { color: #44403c; }
-
-.mentions {
-  border-left: 4px solid #44403c;
-  padding-left: 0.75rem;
-}
-
-.sources {
-  padding-left: 1rem;
-}
-
-blockquote {
-  margin: 0.4rem 0;
-  padding-left: 0.75rem;
-  border-left: 3px solid #a8a29e;
+  :focus-visible {
+    outline: 2px solid var(--color-signal);
+    outline-offset: 2px;
+  }
 }
