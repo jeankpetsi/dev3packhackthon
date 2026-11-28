@@ -18,7 +18,9 @@ import { getSupabaseAdmin, isSupabaseConfigured } from "./lib/supabase.js";
 import adminRouter from "./routes/admin.js";
 import { shareRouter } from "./modules/share/index.js";
 
-const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "../../..");
+const apiDir = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+const repoRoot = resolve(apiDir, "../..");
+dotenv.config({ path: resolve(apiDir, ".env") });
 dotenv.config({ path: resolve(repoRoot, ".env") });
 
 const app = express();
