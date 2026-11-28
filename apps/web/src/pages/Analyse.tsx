@@ -2,7 +2,8 @@
 import { useEffect, useState } from "react";
 import { Link, useParams } from "react-router-dom";
 import { LoaderCircle } from "lucide-react";
-import { Card, Mentions, VerdictMark } from "../components/ui";
+import { Button, Card, Mentions, VerdictMark } from "../components/ui";
+import { ApiError, apiPost } from "../lib/api";
 import {
   chargerAnalyse,
   confianceLibelle,
@@ -21,6 +22,8 @@ const parcours: Etape[] = ["RECEPTION", "EXTRACTION", "RECHERCHE", "CONFRONTATIO
 export function Analyse() {
   const { id } = useParams();
   const { session } = useAuth();
+  const [lien, setLien] = useState<string | null>(null);
+  const [erreurLien, setErreurLien] = useState<string | null>(null);
   const [preuve, setPreuve] = useState<Preuve | null>(null);
   const [suivi, setSuivi] = useState<{ etape: Etape; message: string } | null>(null);
   const [message, setMessage] = useState<string | null>(null);
@@ -67,7 +70,31 @@ export function Analyse() {
       </p>
     );
   }
-  return <PagePreuves preuve={preuve} />;
+  async function partager() {
+    if (!session) return;
+    setErreurLien(null);
+    try {
+      const cree = await apiPost<{ url: string }>(`/api/analyses/${id}/partage`, {}, session.access_token);
+      setLien(cree.url);
+    } catch (err) {
+      setErreurLien(err instanceof ApiError ? err.message : "Le lien n'a pas pu être créé.");
+    }
+  }
+
+  return (
+    <div className="space-y-4">
+      <PagePreuves preuve={preuve} />
+      {session ? (
+        <div className="mx-auto max-w-3xl space-y-2">
+          <Button type="button" onClick={() => void partager()}>
+            Créer un lien de lecture
+          </Button>
+          {lien ? <p className="text-sm">{lien}</p> : null}
+          {erreurLien ? <p className="text-sm text-red-700">{erreurLien}</p> : null}
+        </div>
+      ) : null}
+    </div>
+  );
 }
 
 function Progression({ etape, message }: { etape: Etape; message: string }) {

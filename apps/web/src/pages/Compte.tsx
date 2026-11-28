@@ -107,6 +107,13 @@ export function Compte() {
           Se déconnecter
         </button>
       </Card>
+      {me?.role === "ADMIN" ? (
+        <p className="text-sm">
+          <Link to="/admin" className="font-medium text-action">
+            Administration
+          </Link>
+        </p>
+      ) : null}
       <div className="grid gap-3 sm:grid-cols-2">
         {actions.map((action) => (
           <Link key={action.to} to={action.to} className="block">

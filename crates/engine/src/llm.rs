@@ -289,7 +289,7 @@ Réponds UNIQUEMENT avec le JSON valide."#, language, text)
 /// Prompt de confrontation
 fn build_confrontation_prompt(claim: &str, sources: &[SearchResultSummary]) -> String {
     let sources_text = sources.iter().enumerate().map(|(i, s)| {
-        format!("[{}] {} ({})\nExtrait: {}", i+1, s.titre, s.domaine, s.extrait)
+        format!("[{}] source_id={}\n{} ({})\nExtrait: {}", i + 1, s.id, s.titre, s.domaine, s.extrait)
     }).collect::<Vec<_>>().join("\n\n");
 
     format!(r#"Tu es un analyste de fact-checking. Compare l'affirmation aux sources.
@@ -539,6 +539,46 @@ impl LlmProvider for AnthropicProvider {
     }
 }
 
+fn texte_soumis(prompt: &str) -> String {
+    let Some(reste) = prompt.split("Texte à analyser").nth(1) else {
+        return "Affirmation à vérifier".to_string();
+    };
+    let Some(apres) = reste.split("---").nth(1) else {
+        return "Affirmation à vérifier".to_string();
+    };
+    let texte = apres.split("---").next().unwrap_or("").trim();
+    if texte.is_empty() {
+        "Affirmation à vérifier".to_string()
+    } else {
+        texte.to_string()
+    }
+}
+
+fn preuves_simulees(prompt: &str) -> Vec<Value> {
+    let mut preuves = Vec::new();
+    for bloc in prompt.split("source_id=").skip(1) {
+        let identifiant = bloc.lines().next().unwrap_or("").trim();
+        if Uuid::parse_str(identifiant).is_err() {
+            continue;
+        }
+        let Some(extrait) = bloc.lines().find_map(|ligne| ligne.strip_prefix("Extrait: ")) else {
+            continue;
+        };
+        if extrait.trim().is_empty() {
+            continue;
+        }
+        preuves.push(json!({
+            "source_id": identifiant,
+            "relation": "SOUTIENT",
+            "extrait": extrait.trim()
+        }));
+        if preuves.len() == 2 {
+            break;
+        }
+    }
+    preuves
+}
+
 /// Fournisseur Mock pour tests
 struct MockProvider {
     config: LlmConfig,
@@ -558,20 +598,16 @@ impl LlmProvider for MockProvider {
             Ok(json!({
                 "affirmations": [
                     {
-                        "texte": "Le taux de chômage en France est de 7,2% au T3 2024",
+                        "texte": texte_soumis(prompt),
                         "verifiable": true,
                         "rang": 1,
                         "centrale": true,
-                        "requetes_recherche": ["taux chômage France T3 2024 INSEE", "chômage France 2024 statistiques"]
+                        "requetes_recherche": ["vérification source officielle", "source institutionnelle"]
                     }
                 ]
             }))
         } else if prompt.contains("Compare l'affirmation") {
-            Ok(json!({
-                "preuves": [
-                    { "source_id": "00000000-0000-0000-0000-000000000001", "relation": "SOUTIENT", "extrait": "Le taux de chômage s'établit à 7,2% au troisième trimestre 2024" }
-                ]
-            }))
+            Ok(json!({ "preuves": preuves_simulees(prompt) }))
         } else {
             Ok(json!("L'analyse montre que l'affirmation est soutenue par les sources officielles de l'INSEE. Le taux de chômage de 7,2% au T3 2024 est confirmé."))
         }
