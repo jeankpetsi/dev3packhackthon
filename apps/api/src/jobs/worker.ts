@@ -1,3 +1,10 @@
-// Node.js. Écrit une ligne dans analysis_jobs après une soumission valide.
-// L'exécution du job est le binaire Rust proofnews-engine (crates/engine), pas ce fichier.
-export const jobsModule = "jobs";
+import { getSupabaseAdmin } from "../lib/supabase.js";
+
+export async function enqueueAnalysisJob(analysisId: string): Promise<void> {
+  const { error } = await getSupabaseAdmin().from("analysis_jobs").insert({
+    analysis_id: analysisId,
+  });
+  if (error) {
+    throw error;
+  }
+}

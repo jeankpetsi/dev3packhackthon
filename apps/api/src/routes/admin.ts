@@ -70,7 +70,7 @@ async function requireAdmin(
     return;
   }
 
-  req.adminUser = user;
+  req.adminUser = { id: user.id, email: user.email ?? null };
   next();
 }
 
@@ -109,7 +109,7 @@ async function requireVerifier(
     return;
   }
 
-  req.verifierUser = user;
+  req.verifierUser = { id: user.id, email: user.email ?? null };
   next();
 }
 
@@ -689,14 +689,3 @@ router.get('/stats', requireAdmin, async (req: Request, res: Response) => {
 });
 
 export default router;
-
-// Extension des types Express
-declare global {
-  namespace Express {
-    interface Request {
-      adminUser?: { id: string; email: string };
-      verifierUser?: { id: string; email: string };
-      supabase: SupabaseClient;
-    }
-  }
-}
