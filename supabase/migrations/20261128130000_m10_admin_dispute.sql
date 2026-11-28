@@ -1,4 +1,6 @@
 -- M10 — Administration et contestation (BF-020, BF-021)
+
+alter table public.audit_events add column if not exists details jsonb;
 -- Tables pour signalements, annotations, et extensions admin
 
 -- Signalements de verdicts (BF-021)
@@ -43,10 +45,9 @@ CREATE OR REPLACE VIEW admin_analyses_summary AS
 SELECT
     a.id,
     a.user_id,
-    p.email as user_email,
+    u.email as user_email,
     a.statut,
     a.etape,
-    a.verdict_global,
     a.score_confiance,
     a.creee_le,
     a.terminee_le,
@@ -55,7 +56,7 @@ SELECT
     COALESCE(r.report_count, 0) as nb_signalements,
     COALESCE(r.latest_report_status, 'AUCUN') as dernier_signalement_statut
 FROM analyses a
-JOIN profiles p ON a.user_id = p.id
+LEFT JOIN auth.users u ON a.user_id = u.id
 LEFT JOIN (
     SELECT
         analysis_id,
