@@ -9,9 +9,11 @@ import helmet from "helmet";
 import morgan from "morgan";
 import { canonicalize } from "@proofnews/canonical";
 import { verdictCodes } from "@proofnews/verdict";
+import { analysesRouter } from "./http/analyses.js";
 import { apiRouter } from "./http/routes.js";
 import { sendError, sendInternalError } from "./lib/errors.js";
-import { isSupabaseConfigured } from "./lib/supabase.js";
+import { getSupabaseAdmin, isSupabaseConfigured } from "./lib/supabase.js";
+import { adminRouter } from "./routes/admin.js";
 
 dotenv.config();
 
@@ -19,7 +21,6 @@ const app = express();
 app.disable("x-powered-by");
 app.use(
   helmet({
-    // L’API est appelée depuis Vite (autre origine). same-origin bloquerait le navigateur.
     crossOriginResourcePolicy: { policy: "cross-origin" },
   }),
 );
@@ -35,6 +36,15 @@ app.use((req, res, next) => {
 morgan.token("id", (req) => (req as Request).requestId);
 app.use(morgan(":id :method :url :status :response-time ms"));
 
+if (isSupabaseConfigured()) {
+  const supabase = getSupabaseAdmin();
+  app.locals.supabase = supabase;
+  app.use((req, _res, next) => {
+    (req as Request & { supabase?: typeof supabase }).supabase = supabase;
+    next();
+  });
+}
+
 app.get("/health", (_req, res) => {
   res.json({
     status: "ok",
@@ -45,6 +55,8 @@ app.get("/health", (_req, res) => {
 });
 
 app.use("/api", apiRouter);
+app.use("/api", analysesRouter);
+app.use("/api/admin", adminRouter);
 
 app.use("/api", (req, res) => {
   sendError(res, req, 404, "NOT_FOUND", "Ressource introuvable.");
