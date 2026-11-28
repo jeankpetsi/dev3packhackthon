@@ -191,6 +191,26 @@ async fn normalize_text(text: &str, contexte: Option<&str>) -> Result<Normalizat
     })
 }
 
+async fn normalize_image(texte: &str, contexte: Option<&str>) -> Result<NormalizationResult> {
+    let document = media_document("Image", &[], texte, contexte.unwrap_or(""), "", &[]);
+    Ok(NormalizationResult {
+        content_type: ContentType::Image,
+        normalized: normalized_from_notes(document),
+        original_url: None,
+        warnings: vec!["Le fichier image n'est pas relu par ce chemin.".into()],
+    })
+}
+
+async fn normalize_video(texte: &str, contexte: Option<&str>) -> Result<NormalizationResult> {
+    let document = media_document("Vidéo", &[], texte, contexte.unwrap_or(""), "", &[]);
+    Ok(NormalizationResult {
+        content_type: ContentType::Video,
+        normalized: normalized_from_notes(document),
+        original_url: None,
+        warnings: vec!["Le fichier vidéo n'est pas relu par ce chemin.".into()],
+    })
+}
+
 pub struct MediaFacts {
     pub mime: String,
     pub extension: String,
@@ -350,11 +370,12 @@ pub fn normalized_from_notes(text: String) -> NormalizedContent {
     if !signals.is_empty() {
         metadata.insert("signaux_alerte".to_string(), signals.join(","));
     }
+    let content_hash_bytes = compute_content_hash(&cleaned);
     NormalizedContent {
         text: cleaned,
         language,
         metadata,
-        content_hash_bytes: compute_content_hash(&cleaned),
+        content_hash_bytes,
     }
 }
 
