@@ -13,7 +13,7 @@ import { analysesRouter } from "./http/analyses.js";
 import { apiRouter } from "./http/routes.js";
 import { sendError, sendInternalError } from "./lib/errors.js";
 import { getSupabaseAdmin, isSupabaseConfigured } from "./lib/supabase.js";
-import { adminRouter } from "./routes/admin.js";
+import adminRouter from "./routes/admin.js";
 
 dotenv.config();
 
