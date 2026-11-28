@@ -171,4 +171,67 @@ impl Db {
         }
         Ok("N4".to_string())
     }
+
+    pub async fn patch_raw(&self, table: &str, id: &str, body: &Value) -> Result<(), String> {
+        let response = self
+            .http
+            .patch(format!("{}/{table}", self.rest_url))
+            .query(&[("id", format!("eq.{id}"))])
+            .headers(self.headers())
+            .json(body)
+            .send()
+            .await
+            .map_err(|err| err.to_string())?;
+        if !response.status().is_success() {
+            let body = response.text().await.unwrap_or_default();
+            return Err(format!("patch {table}: {body}"));
+        }
+        Ok(())
+    }
+
+    pub async fn insert(&self, table: &str, rows: &Value) -> Result<(), String> {
+        if rows.as_array().is_some_and(|rows| rows.is_empty()) {
+            return Ok(());
+        }
+        let response = self
+            .http
+            .post(format!("{}/{table}", self.rest_url))
+            .headers(self.headers())
+            .json(rows)
+            .send()
+            .await
+            .map_err(|err| err.to_string())?;
+        if !response.status().is_success() {
+            let body = response.text().await.unwrap_or_default();
+            return Err(format!("insert {table}: {body}"));
+        }
+        Ok(())
+    }
+
+    pub async fn fail_analysis(&self, analysis_id: &str, cause: &str) -> Result<(), String> {
+        self.patch_analysis(
+            analysis_id,
+            &AnalysisPatch {
+                statut: Some("ECHEC".into()),
+                etape: Some("ECHEC".into()),
+                cause_echec: Some(cause.chars().take(500).collect()),
+                ..AnalysisPatch::empty()
+            },
+        )
+        .await
+    }
+}
+
+impl AnalysisPatch {
+    pub fn empty() -> Self {
+        Self {
+            statut: None,
+            etape: None,
+            langue: None,
+            cause_echec: None,
+            domaine_source: None,
+            niveau_domaine: None,
+            signaux_alerte: None,
+        }
+    }
 }

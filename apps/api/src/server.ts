@@ -1,6 +1,8 @@
 // Node.js. Point d'entrée HTTP : sécurité des en-têtes, corps JSON, santé.
 // Le pipeline d'analyse (IA, recherche, verdict, ancrage) tourne dans crates/engine.
 import { randomUUID } from "node:crypto";
+import { dirname, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import cors from "cors";
 import dotenv from "dotenv";
 import express from "express";
@@ -14,8 +16,12 @@ import { apiRouter } from "./http/routes.js";
 import { sendError, sendInternalError } from "./lib/errors.js";
 import { getSupabaseAdmin, isSupabaseConfigured } from "./lib/supabase.js";
 import adminRouter from "./routes/admin.js";
+import { shareRouter } from "./modules/share/index.js";
 
-dotenv.config();
+const apiRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+const repoRoot = resolve(apiRoot, "../..");
+dotenv.config({ path: resolve(repoRoot, ".env") });
+dotenv.config({ path: resolve(apiRoot, ".env"), override: true });
 
 const app = express();
 app.disable("x-powered-by");
@@ -56,6 +62,7 @@ app.get("/health", (_req, res) => {
 
 app.use("/api", apiRouter);
 app.use("/api", analysesRouter);
+app.use("/api", shareRouter);
 app.use("/api/admin", adminRouter);
 
 app.use("/api", (req, res) => {
