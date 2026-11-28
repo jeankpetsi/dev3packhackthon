@@ -1,18 +1,36 @@
 import { useState, type FormEvent } from "react";
 import { Link, useNavigate } from "react-router-dom";
-import { ApiError, apiPost, type SubmitResponse } from "../lib/api";
+import { ApiError, apiPost, apiPostForm, type SubmitResponse } from "../lib/api";
 import { useAuth } from "../lib/auth";
 import { verdicts, type CodeVerdict } from "../lib/preuves";
 import { Button, Card, Field, Mentions, VerdictMark, champ } from "../components/ui";
 
 const ordre: CodeVerdict[] = ["V1", "V2", "V3", "V4", "V5", "V6"];
 
+function formulaireFichier(
+  type: "IMAGE" | "VIDEO",
+  texte: string,
+  contexte: string,
+  force: boolean,
+  fichier: File | null,
+): FormData {
+  const formulaire = new FormData();
+  formulaire.set("type", type);
+  formulaire.set("consentement", "true");
+  if (texte.trim()) formulaire.set("texte", texte.trim());
+  if (contexte.trim()) formulaire.set("contexte", contexte.trim());
+  if (force) formulaire.set("force", "true");
+  if (fichier) formulaire.set("fichier", fichier);
+  return formulaire;
+}
+
 export function Accueil() {
   const { session, loading } = useAuth();
   const navigate = useNavigate();
-  const [type, setType] = useState<"TEXTE" | "LIEN">("TEXTE");
+  const [type, setType] = useState<"TEXTE" | "LIEN" | "IMAGE" | "VIDEO">("TEXTE");
   const [texte, setTexte] = useState("");
   const [url, setUrl] = useState("");
+  const [fichier, setFichier] = useState<File | null>(null);
   const [contexte, setContexte] = useState("");
   const [consentement, setConsentement] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -25,18 +43,26 @@ export function Accueil() {
     setDuplicate(null);
     setPending(true);
     try {
-      const result = await apiPost<SubmitResponse>(
-        "/api/analyses",
-        {
-          type,
-          texte: type === "TEXTE" ? texte : undefined,
-          url: type === "LIEN" ? url : undefined,
-          contexte: contexte.trim() || undefined,
-          consentement: true,
-          force,
-        },
-        session.access_token,
-      );
+      const result =
+        type === "IMAGE" || type === "VIDEO"
+          ? await apiPostForm<SubmitResponse>(
+              "/api/analyses",
+              formulaireFichier(type, texte, contexte, force, fichier),
+              session.access_token,
+            )
+          : await apiPost<SubmitResponse>(
+              "/api/analyses",
+              {
+                type,
+                texte: type === "TEXTE" ? texte : undefined,
+                url: type === "LIEN" ? url : undefined,
+                contexte: contexte.trim() || undefined,
+                consentement: true,
+                force,
+                tronquer: type === "TEXTE" && texte.length > 10_000,
+              },
+              session.access_token,
+            );
       if ("duplicate" in result && result.duplicate) {
         setDuplicate(result);
         return;
@@ -55,6 +81,10 @@ export function Accueil() {
 
   function onSubmit(event: FormEvent) {
     event.preventDefault();
+    if ((type === "IMAGE" || type === "VIDEO") && !fichier) {
+      setError("Choisissez un fichier.");
+      return;
+    }
     if (!consentement) {
       setError("Vous devez accepter l’analyse de ce contenu.");
       return;
@@ -70,7 +100,7 @@ export function Accueil() {
           Un verdict lisible, appuyé sur des sources.
         </h1>
         <p className="mt-4 max-w-2xl text-sm leading-relaxed text-slate-300">
-          ProofNews examine un texte ou un lien. L'intelligence artificielle propose une lecture. Des règles fixes
+          ProofNews examine un texte, un lien, une image ou une vidéo courte. L'intelligence artificielle propose une lecture. Des règles fixes
           tranchent le verdict. L'ancrage blockchain conserve l'empreinte du résultat : il prouve qu'il n'a pas été
           modifié, pas qu'il est vrai.
         </p>
@@ -97,14 +127,25 @@ export function Accueil() {
                 id="type"
                 className={champ}
                 value={type}
-                onChange={(event) => setType(event.target.value === "LIEN" ? "LIEN" : "TEXTE")}
+                onChange={(event) => {
+                  const valeur = event.target.value;
+                  setType(valeur === "LIEN" || valeur === "IMAGE" || valeur === "VIDEO" ? valeur : "TEXTE");
+                  setFichier(null);
+                }}
               >
                 <option value="TEXTE">Texte / message</option>
                 <option value="LIEN">Lien public</option>
+                <option value="IMAGE">Image</option>
+                <option value="VIDEO">Vidéo courte</option>
               </select>
             </Field>
             {type === "TEXTE" ? (
               <Field id="texte" label="Texte">
+                {texte.length > 10_000 ? (
+                  <p className="mb-2 text-sm text-slate-600 dark:text-slate-300">
+                    Le texte dépasse 10 000 caractères. Il sera coupé, et la page de résultat le signalera.
+                  </p>
+                ) : null}
                 <textarea
                   id="texte"
                   required
@@ -114,7 +155,7 @@ export function Accueil() {
                   onChange={(event) => setTexte(event.target.value)}
                 />
               </Field>
-            ) : (
+            ) : type === "LIEN" ? (
               <Field id="url" label="Lien">
                 <input
                   id="url"
@@ -125,6 +166,31 @@ export function Accueil() {
                   onChange={(event) => setUrl(event.target.value)}
                 />
               </Field>
+            ) : (
+              <>
+                <Field id="fichier" label={type === "IMAGE" ? "Image (JPEG, PNG, WebP, 5 Mo)" : "Vidéo (MP4, WebM, 50 Mo)"}>
+                  <input
+                    id="fichier"
+                    type="file"
+                    required
+                    accept={type === "IMAGE" ? "image/jpeg,image/png,image/webp" : "video/mp4,video/webm"}
+                    className={champ}
+                    onChange={(event) => setFichier(event.target.files?.[0] ?? null)}
+                  />
+                </Field>
+                <Field id="texte" label={type === "IMAGE" ? "Légende (facultatif)" : "Transcription (recommandée)"}>
+                  <textarea
+                    id="texte"
+                    rows={4}
+                    className={champ}
+                    value={texte}
+                    onChange={(event) => setTexte(event.target.value)}
+                  />
+                </Field>
+                <p className="text-sm text-slate-600 dark:text-slate-300">
+                  Le verdict porte sur les affirmations associées au média. Il ne dit pas si le fichier est authentique.
+                </p>
+              </>
             )}
             <Field id="contexte" label="Contexte (facultatif)">
               <input

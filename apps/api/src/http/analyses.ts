@@ -194,7 +194,12 @@ function buildPreuveResponse(analysis: any) {
     explication: globalVerdict.explication,
     limites: globalVerdict.limites ?? "",
     confiance: { score: analysis.score_confiance, libelle: analysis.libelle_confiance },
-    manques: [], // à calculer si besoin
+    manques: [],
+    langue: analysis.langue ?? null,
+    signauxAlerte: analysis.signaux_alerte ?? [],
+    domaineSource: analysis.domaine_source ?? null,
+    niveauDomaine: analysis.niveau_domaine ?? null,
+    texteTronque: analysis.texte_tronque === true,
     affirmations,
   };
 }

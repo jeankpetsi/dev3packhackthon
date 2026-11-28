@@ -139,6 +139,51 @@ impl Db {
         Ok(())
     }
 
+    pub async fn storage_path(&self, submission_id: &str) -> Result<Option<String>, String> {
+        let response = self
+            .http
+            .get(format!("{}/submissions", self.rest_url))
+            .query(&[
+                ("id", format!("eq.{submission_id}")),
+                ("select", "storage_path".into()),
+            ])
+            .headers(self.headers())
+            .send()
+            .await
+            .map_err(|err| err.to_string())?;
+        if !response.status().is_success() {
+            let body = response.text().await.unwrap_or_default();
+            return Err(format!("storage_path: {body}"));
+        }
+        let rows: Vec<Value> = response.json().await.map_err(|err| err.to_string())?;
+        Ok(rows
+            .first()
+            .and_then(|row| row.get("storage_path"))
+            .and_then(Value::as_str)
+            .filter(|path| !path.is_empty())
+            .map(str::to_string))
+    }
+
+    pub async fn download_object(&self, path: &str) -> Result<Vec<u8>, String> {
+        let origin = self.rest_url.trim_end_matches("/rest/v1");
+        let response = self
+            .http
+            .get(format!("{origin}/storage/v1/object/soumissions/{path}"))
+            .headers(self.headers())
+            .send()
+            .await
+            .map_err(|err| err.to_string())?;
+        if !response.status().is_success() {
+            let status = response.status();
+            return Err(format!("téléchargement du fichier: {status}"));
+        }
+        response
+            .bytes()
+            .await
+            .map(|bytes| bytes.to_vec())
+            .map_err(|err| err.to_string())
+    }
+
     pub async fn domain_level(&self, domaine: &str) -> Result<String, String> {
         let candidates = {
             let mut list = vec![domaine.to_ascii_lowercase()];

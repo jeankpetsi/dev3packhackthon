@@ -3,7 +3,7 @@ import { useEffect, useState } from "react";
 import { Link, useParams } from "react-router-dom";
 import { LoaderCircle } from "lucide-react";
 import { Button, Card, Mentions, VerdictMark } from "../components/ui";
-import { ApiError, apiPost } from "../lib/api";
+import { ApiError, apiDelete, apiPost } from "../lib/api";
 import {
   chargerAnalyse,
   confianceLibelle,
@@ -22,11 +22,13 @@ const parcours: Etape[] = ["RECEPTION", "EXTRACTION", "RECHERCHE", "CONFRONTATIO
 export function Analyse() {
   const { id } = useParams();
   const { session } = useAuth();
-  const [lien, setLien] = useState<string | null>(null);
+  const [lien, setLien] = useState<{ id: string; url: string } | null>(null);
   const [erreurLien, setErreurLien] = useState<string | null>(null);
   const [preuve, setPreuve] = useState<Preuve | null>(null);
   const [suivi, setSuivi] = useState<{ etape: Etape; message: string } | null>(null);
+  const [echec, setEchec] = useState<string | null>(null);
   const [message, setMessage] = useState<string | null>(null);
+  const [relecture, setRelecture] = useState(0);
 
   useEffect(() => {
     if (!id) return;
@@ -39,17 +41,25 @@ export function Analyse() {
       if (resultat.kind === "preuve") {
         setPreuve(resultat.preuve);
         setSuivi(null);
+        setEchec(null);
         setMessage(null);
         return;
       }
       setPreuve(null);
       if (resultat.kind === "suivi") {
         setSuivi({ etape: resultat.etape, message: resultat.message });
+        setEchec(null);
         setMessage(null);
         minuteur = window.setTimeout(lire, 2000);
         return;
       }
       setSuivi(null);
+      if (resultat.kind === "echec") {
+        setEchec(resultat.message);
+        setMessage(null);
+        return;
+      }
+      setEchec(null);
       setMessage(resultat.kind === "introuvable" ? "Cette analyse est introuvable." : resultat.message);
     }
 
@@ -58,10 +68,31 @@ export function Analyse() {
       actif = false;
       window.clearTimeout(minuteur);
     };
-  }, [id, session?.access_token]);
+  }, [id, session?.access_token, relecture]);
 
   if (!id) return <p>Analyse manquante.</p>;
   if (suivi) return <Progression etape={suivi.etape} message={suivi.message} />;
+  if (echec) {
+    return (
+      <div className="mx-auto max-w-3xl space-y-3">
+        <h1 className="text-2xl font-semibold">Analyse en échec</h1>
+        <p className="text-sm text-red-700 dark:text-red-300">{echec}</p>
+        {session ? (
+          <Button
+            type="button"
+            onClick={() => {
+              void apiPost(`/api/analyses/${id}/retry`, {}, session.access_token).then(() => {
+                setEchec(null);
+                setRelecture((valeur) => valeur + 1);
+              });
+            }}
+          >
+            Relancer l’analyse
+          </Button>
+        ) : null}
+      </div>
+    );
+  }
   if (!preuve) {
     return (
       <p className="flex items-center gap-2 text-sm text-slate-600 dark:text-slate-300">
@@ -74,8 +105,8 @@ export function Analyse() {
     if (!session) return;
     setErreurLien(null);
     try {
-      const cree = await apiPost<{ url: string }>(`/api/analyses/${id}/partage`, {}, session.access_token);
-      setLien(cree.url);
+      const cree = await apiPost<{ id: string; url: string }>(`/api/analyses/${id}/partage`, {}, session.access_token);
+      setLien(cree);
     } catch (err) {
       setErreurLien(err instanceof ApiError ? err.message : "Le lien n'a pas pu être créé.");
     }
@@ -89,7 +120,20 @@ export function Analyse() {
           <Button type="button" onClick={() => void partager()}>
             Créer un lien de lecture
           </Button>
-          {lien ? <p className="text-sm">{lien}</p> : null}
+          {lien ? (
+            <p className="text-sm">
+              {lien.url}{" "}
+              <button
+                type="button"
+                className="font-medium text-action"
+                onClick={() => {
+                  void apiDelete(`/api/shares/${lien.id}`, session.access_token).then(() => setLien(null));
+                }}
+              >
+                Révoquer
+              </button>
+            </p>
+          ) : null}
           {erreurLien ? <p className="text-sm text-red-700">{erreurLien}</p> : null}
         </div>
       ) : null}
@@ -140,7 +184,22 @@ function PagePreuves({ preuve }: { preuve: Preuve }) {
     <article className="mx-auto max-w-3xl space-y-6">
       <p className="text-sm text-slate-500 dark:text-slate-400">
         Analyse du {formaterDate(preuve.termineeLe)} — {libelleStatut(preuve.statut)}
+        {preuve.langue ? ` — langue ${preuve.langue}` : ""}
       </p>
+      {preuve.texteTronque ? (
+        <p className="text-sm text-slate-600 dark:text-slate-300">Le texte soumis a été tronqué à 10 000 caractères.</p>
+      ) : null}
+      {preuve.domaineSource ? (
+        <p className="text-sm text-slate-600 dark:text-slate-300">
+          Domaine {preuve.domaineSource}
+          {preuve.niveauDomaine ? ` — ${niveaux[preuve.niveauDomaine]}` : ""}.
+        </p>
+      ) : null}
+      {preuve.signauxAlerte && preuve.signauxAlerte.length > 0 ? (
+        <p className="text-sm text-slate-600 dark:text-slate-300">
+          Signaux indicatifs, sans valeur de preuve : {preuve.signauxAlerte.join(", ")}.
+        </p>
+      ) : null}
       <header className="space-y-3">
         <VerdictMark code={preuve.verdict} titre={verdict.titre} />
         <h1 className="text-2xl font-semibold tracking-tight">{verdict.titre}</h1>
