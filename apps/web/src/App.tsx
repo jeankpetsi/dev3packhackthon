@@ -1,3 +1,5 @@
+import { Route, Routes } from "react-router-dom";
+import { Shell } from "./components/Shell";
 import { NavLink, Route, Routes } from "react-router-dom";
 import { useAuth } from "./lib/auth";
 import { Accueil } from "./pages/Accueil";
@@ -14,6 +16,19 @@ export function App() {
   const { user, loading, signOut } = useAuth();
 
   return (
+    <Shell>
+      <Routes>
+        <Route path="/" element={<Accueil />} />
+        <Route path="/login" element={<Connexion />} />
+        <Route path="/register" element={<Inscription />} />
+        <Route path="/analyses/:id" element={<Analyse />} />
+        <Route path="/analyses/:id/integrite" element={<Integrite />} />
+        <Route path="/historique" element={<Historique />} />
+        <Route path="/p/:token" element={<Partage />} />
+        <Route path="/compte" element={<Compte />} />
+        <Route path="/admin" element={<Admin />} />
+      </Routes>
+    </Shell>
     <>
       <header>
         <strong>ProofNews</strong>

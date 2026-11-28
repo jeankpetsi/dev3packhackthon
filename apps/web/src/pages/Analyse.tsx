@@ -1,6 +1,8 @@
 // React. Page de preuves (BF-014). Le verdict affiché est celui déjà produit, il n'est pas recalculé ici.
 import { useEffect, useState } from "react";
 import { Link, useParams } from "react-router-dom";
+import { LoaderCircle } from "lucide-react";
+import { Card, Mentions, VerdictMark } from "../components/ui";
 import {
   chargerAnalyse,
   confianceLibelle,
@@ -14,10 +16,7 @@ import {
 } from "../lib/preuves";
 import { useAuth } from "../lib/auth";
 
-const mentions = {
-  ia: "Résultat produit avec l'aide de l'IA, fondé sur les sources disponibles à cette date, non définitif.",
-  blockchain: "L'ancrage blockchain garantit l'intégrité, pas la véracité.",
-};
+const parcours: Etape[] = ["RECEPTION", "EXTRACTION", "RECHERCHE", "CONFRONTATION", "VERDICT", "ANCRAGE"];
 
 export function Analyse() {
   const { id } = useParams();
@@ -48,11 +47,7 @@ export function Analyse() {
         return;
       }
       setSuivi(null);
-      setMessage(
-        resultat.kind === "introuvable"
-          ? "Cette analyse est introuvable."
-          : resultat.message,
-      );
+      setMessage(resultat.kind === "introuvable" ? "Cette analyse est introuvable." : resultat.message);
     }
 
     void lire();
@@ -63,88 +58,135 @@ export function Analyse() {
   }, [id, session?.access_token]);
 
   if (!id) return <p>Analyse manquante.</p>;
-  if (suivi) {
+  if (suivi) return <Progression etape={suivi.etape} message={suivi.message} />;
+  if (!preuve) {
     return (
-      <section>
-        <h1>Analyse en cours</h1>
-        <p>{suivi.message}</p>
-        <p>
-          Étape : <strong>{etapes[suivi.etape] ?? suivi.etape}</strong>
-        </p>
-      </section>
+      <p className="flex items-center gap-2 text-sm text-slate-600 dark:text-slate-300">
+        {message ? null : <LoaderCircle size={16} className="animate-spin text-action" />}
+        {message ?? "Chargement du résultat."}
+      </p>
     );
   }
-  if (!preuve) return <p>{message ?? "Chargement du résultat."}</p>;
   return <PagePreuves preuve={preuve} />;
+}
+
+function Progression({ etape, message }: { etape: Etape; message: string }) {
+  const index = parcours.indexOf(etape);
+  return (
+    <div className="mx-auto max-w-3xl">
+      <h1 className="text-2xl font-semibold tracking-tight">Analyse en cours</h1>
+      <p className="mt-2 flex items-center gap-2 text-sm text-slate-600 dark:text-slate-300">
+        <LoaderCircle size={16} className="animate-spin text-action" />
+        {message}
+      </p>
+      <ol className="mt-6 space-y-2">
+        {parcours.map((etapeParcours, position) => {
+          const atteinte = index >= position && index !== -1;
+          const courante = etapeParcours === etape;
+          return (
+            <li
+              key={etapeParcours}
+              className={`rounded-lg border px-3 py-2 text-sm transition-colors duration-200 ${
+                courante
+                  ? "border-action bg-blue-50 font-medium text-action dark:bg-action/10"
+                  : atteinte
+                    ? "border-slate-200 text-night dark:border-white/10 dark:text-slate-100"
+                    : "border-slate-200 text-slate-400 dark:border-white/10 dark:text-slate-500"
+              }`}
+            >
+              {etapes[etapeParcours]}
+            </li>
+          );
+        })}
+      </ol>
+    </div>
+  );
 }
 
 function PagePreuves({ preuve }: { preuve: Preuve }) {
   const verdict = verdicts[preuve.verdict];
   const confiance = confianceLibelle[preuve.confiance.libelle];
+  const score =
+    preuve.confiance.libelle === "SANS_OBJET" || preuve.confiance.score === null ? null : preuve.confiance.score;
+
   return (
-    <article className="preuves">
-      <p className="meta">
-        Analyse du {formaterDate(preuve.termineeLe)} — statut {libelleStatut(preuve.statut)}
+    <article className="mx-auto max-w-3xl space-y-6">
+      <p className="text-sm text-slate-500 dark:text-slate-400">
+        Analyse du {formaterDate(preuve.termineeLe)} — {libelleStatut(preuve.statut)}
       </p>
-      <h1>
-        <span className={`pastille verdict-${preuve.verdict}`}>{preuve.verdict}</span> {verdict.titre}
-      </h1>
-      <p>{verdict.sens}</p>
-      <p className="confiance">
-        Confiance : <strong>{confiance}</strong>
-        {preuve.confiance.libelle === "SANS_OBJET" || preuve.confiance.score === null
-          ? null
-          : ` (${preuve.confiance.score}/100)`}
-        . Indicateur heuristique, pas une probabilité.
-      </p>
-      {preuve.manques.length > 0 && (
-        <ul>
+      <header className="space-y-3">
+        <VerdictMark code={preuve.verdict} titre={verdict.titre} />
+        <h1 className="text-2xl font-semibold tracking-tight">{verdict.titre}</h1>
+        <p className="text-sm leading-relaxed text-slate-600 dark:text-slate-300">{verdict.sens}</p>
+      </header>
+      <Card className="p-4">
+        <p className="text-sm">
+          Confiance : <strong>{confiance}</strong>
+          {score === null ? "" : ` (${score}/100)`}. Indicateur heuristique, pas une probabilité.
+        </p>
+        {score !== null ? (
+          <div className="mt-3 h-1.5 max-w-xs overflow-hidden rounded-full bg-slate-200 dark:bg-white/10" aria-hidden>
+            <div className="h-full rounded-full bg-action" style={{ width: `${score}%` }} />
+          </div>
+        ) : null}
+      </Card>
+      {preuve.manques.length > 0 ? (
+        <ul className="list-disc space-y-1 pl-5 text-sm text-slate-700 dark:text-slate-300">
           {preuve.manques.map((manque) => (
             <li key={manque}>{manque}</li>
           ))}
         </ul>
-      )}
-      <p>{preuve.explication}</p>
-      <p>{preuve.limites}</p>
-      <aside className="mentions">
-        <p>{mentions.ia}</p>
-        <p>{mentions.blockchain}</p>
-      </aside>
-      <h2>Affirmations et sources</h2>
-      {preuve.affirmations
-        .slice()
-        .sort((a, b) => a.rang - b.rang)
-        .map((affirmation) => (
-          <details key={affirmation.id} open={affirmation.centrale}>
-            <summary>
-              <span className={`pastille verdict-${affirmation.code}`}>{affirmation.code}</span>{" "}
-              {verdicts[affirmation.code].titre} — {affirmation.texte}
-            </summary>
-            <p>{affirmation.explication}</p>
-            <ul className="sources">
-              {affirmation.sources.map((source) => (
-                <li key={source.id}>
-                  <p>
-                    <strong>{relations[source.relation as Relation]}</strong> — {niveaux[source.niveau]} — {source.domaine}
-                  </p>
-                  <p>{source.titre}</p>
-                  <blockquote>{source.extrait}</blockquote>
-                  <p>Consultée le {formaterDate(source.consulteeLe)}.</p>
-                  {source.disponible && source.url ? (
-                    <a href={source.url} target="_blank" rel="noreferrer">
-                      Ouvrir la source
-                    </a>
-                  ) : (
-                    <p>Source devenue indisponible. L'extrait et la date de consultation sont conservés.</p>
-                  )}
-                </li>
-              ))}
-            </ul>
-          </details>
-        ))}
-      <p>
-        <Link to={`/analyses/${preuve.id}/integrite`}>Vérifier l'intégrité</Link>
-      </p>
+      ) : null}
+      <p className="text-sm leading-relaxed">{preuve.explication}</p>
+      <p className="text-sm leading-relaxed text-slate-600 dark:text-slate-300">{preuve.limites}</p>
+      <Mentions />
+      <h2 className="text-lg font-semibold">Affirmations et sources</h2>
+      <div className="space-y-3">
+        {preuve.affirmations
+          .slice()
+          .sort((a, b) => a.rang - b.rang)
+          .map((affirmation) => (
+            <details
+              key={affirmation.id}
+              open={affirmation.centrale}
+              className="rounded-xl border border-slate-200 bg-white p-4 open:shadow-sm dark:border-white/10 dark:bg-white/[0.04]"
+            >
+              <summary className="cursor-pointer list-none">
+                <span className="flex flex-wrap items-center gap-2">
+                  <VerdictMark code={affirmation.code} titre={verdicts[affirmation.code].titre} />
+                </span>
+                <span className="mt-2 block text-sm">{affirmation.texte}</span>
+              </summary>
+              <p className="mt-3 text-sm leading-relaxed text-slate-700 dark:text-slate-300">{affirmation.explication}</p>
+              <ul className="mt-4 space-y-3">
+                {affirmation.sources.map((source) => (
+                  <li key={source.id} className="rounded-lg border border-slate-200 p-3 dark:border-white/10">
+                    <p className="text-sm font-medium">
+                      {relations[source.relation as Relation]} — {niveaux[source.niveau]} — {source.domaine}
+                    </p>
+                    <p className="mt-1 text-sm text-slate-600 dark:text-slate-300">{source.titre}</p>
+                    <blockquote className="mt-2 border-l-2 border-signal pl-3 text-sm leading-relaxed">
+                      {source.extrait}
+                    </blockquote>
+                    <p className="mt-2 text-xs text-slate-500">Consultée le {formaterDate(source.consulteeLe)}.</p>
+                    {source.disponible && source.url ? (
+                      <a href={source.url} target="_blank" rel="noreferrer" className="mt-2 inline-block text-sm font-medium text-action">
+                        Ouvrir la source
+                      </a>
+                    ) : (
+                      <p className="mt-2 text-sm text-slate-600 dark:text-slate-300">
+                        Source devenue indisponible. L'extrait et la date de consultation sont conservés.
+                      </p>
+                    )}
+                  </li>
+                ))}
+              </ul>
+            </details>
+          ))}
+      </div>
+      <Link to={`/analyses/${preuve.id}/integrite`} className="inline-block text-sm font-medium text-action">
+        Vérifier l'intégrité
+      </Link>
     </article>
   );
 }
