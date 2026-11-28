@@ -1,5 +1,6 @@
 //! Rust. Enchaîne normalisation, extraction, recherche, règles et ancrage.
 //! Les fonctions sont vides tant que le pipeline n'est pas branché à PostgreSQL.
+//! Le verdict du module 6 s'obtient par `proofnews_verdict::evaluate`.
 
 use proofnews_canonical::analysis_hash;
 use proofnews_verdict::VerdictCode;

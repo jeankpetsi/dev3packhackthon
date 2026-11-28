@@ -37,3 +37,24 @@ export const confrontationSchema = z.object({
     }),
   ),
 });
+
+// Forme du résultat calculé par crates/verdict. Node valide ce JSON, il ne recalcule pas le verdict.
+export const confidenceLabelSchema = z.enum(["FAIBLE", "MOYEN", "ELEVE", "SANS_OBJET"]);
+
+export const verdictResultSchema = z.object({
+  global: verdictCodeSchema,
+  confiance: z.object({
+    score: z.number().int().min(0).max(100),
+    libelle: confidenceLabelSchema,
+  }),
+  manques: z.array(z.string()),
+  affirmations: z.array(
+    z.object({
+      id: z.string(),
+      centrale: z.boolean(),
+      code: verdictCodeSchema,
+      divergenceLlm: z.boolean(),
+      manques: z.array(z.string()),
+    }),
+  ),
+});
