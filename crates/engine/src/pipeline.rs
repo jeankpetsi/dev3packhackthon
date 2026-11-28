@@ -6,6 +6,8 @@
 //! Avec journal d'audit (M10) et intégration RTK.
 
 use crate::audit::{events, AuditEvent, AuditLogger};
+use crate::db::{AnalysisPatch, ClaimedJob, Db};
+use crate::ingest::{normalize_submission, ContentType};
 use proofnews_canonical::analysis_hash;
 use crate::chain::{AnchorResult, ChainService, SubstrateConfig, VerificationResult};
 use crate::ingest::NormalizedContent;
@@ -158,27 +160,73 @@ pub async fn run(workers: usize, audit_logger: AuditLogger) -> Result<()> {
         workers, config.max_concurrent_analyses
     );
 
-    // Boucle principale - à connecter à PostgreSQL via sqlx
-    // Pour l'instant, simulation d'un job
+    let db = Db::from_env().map_err(|err| anyhow::anyhow!(err))?;
+    let _guard = &semaphore;
+
     loop {
-        // TODO: Récupérer job depuis analysis_jobs (FOR UPDATE SKIP LOCKED)
-        // let job = fetch_next_job().await?;
-
-        // Simulation: attendre et traiter un job factice
-        tokio::time::sleep(tokio::time::Duration::from_secs(10)).await;
-
-        // Exemple de traitement (à remplacer par vraie logique DB)
-        if let Err(e) = process_single_job(
-            &config,
-            &llm_client,
-            &search_client,
-            &chain_service,
-            &audit_logger,
-        ).await {
-            error!("Erreur pipeline: {}", e);
-            audit_logger.log_simple(crate::audit::AuditAction::AnalysisFailed, Some("system"));
+        match db.claim_job().await {
+            Ok(None) => tokio::time::sleep(tokio::time::Duration::from_secs(2)).await,
+            Ok(Some(job)) => {
+                let analysis_id = job.analysis_id.clone();
+                if let Err(e) = process_claimed_job(
+                    &db,
+                    &job,
+                    &config,
+                    &llm_client,
+                    &search_client,
+                    &chain_service,
+                    &audit_logger,
+                )
+                .await
+                {
+                    error!("Erreur pipeline {analysis_id}: {e}");
+                    let _ = db.fail_analysis(&analysis_id, &e.to_string()).await;
+                    audit_logger.log_simple(crate::audit::AuditAction::AnalysisFailed, Some("system"));
+                }
+            }
+            Err(e) => {
+                error!("File d'analyses indisponible: {e}");
+                tokio::time::sleep(tokio::time::Duration::from_secs(5)).await;
+            }
         }
     }
+}
+
+pub async fn process_claimed_job(
+    db: &Db,
+    job: &ClaimedJob,
+    config: &PipelineConfig,
+    llm_client: &Arc<LlmClient>,
+    search_client: &Arc<SearchClient>,
+    chain_service: &Arc<ChainService>,
+    audit_logger: &AuditLogger,
+) -> Result<AnalysisResult> {
+    let analysis_id = Uuid::parse_str(&job.analysis_id).context("analysis_id")?;
+    let kind = match job.content_type.as_str() {
+        "LIEN" => ContentType::Lien,
+        "IMAGE" => ContentType::Image,
+        "VIDEO" => ContentType::Video,
+        _ => ContentType::Texte,
+    };
+    let normalized = normalize_submission(
+        kind,
+        job.url_normalisee.as_deref(),
+        job.texte.as_deref(),
+        job.contexte.as_deref(),
+    )
+    .await?
+    .normalized;
+    execute_analysis(
+        Some(db),
+        analysis_id,
+        normalized,
+        config,
+        llm_client,
+        search_client,
+        chain_service,
+        audit_logger,
+    )
+    .await
 }
 
 /// Traite un job unique (version pour test/intégration)
@@ -190,6 +238,35 @@ pub async fn process_single_job(
     audit_logger: &AuditLogger,
 ) -> Result<AnalysisResult> {
     let analysis_id = Uuid::new_v4();
+    let normalized = NormalizedContent {
+        text: "Contenu d'exemple pour test du pipeline ProofNews.".to_string(),
+        language: "fr".to_string(),
+        metadata: HashMap::new(),
+        content_hash_bytes: vec![0u8; 32],
+    };
+    execute_analysis(
+        None,
+        analysis_id,
+        normalized,
+        config,
+        llm_client,
+        search_client,
+        chain_service,
+        audit_logger,
+    )
+    .await
+}
+
+async fn execute_analysis(
+    db: Option<&Db>,
+    analysis_id: Uuid,
+    normalized: NormalizedContent,
+    config: &PipelineConfig,
+    llm_client: &Arc<LlmClient>,
+    search_client: &Arc<SearchClient>,
+    chain_service: &Arc<ChainService>,
+    audit_logger: &AuditLogger,
+) -> Result<AnalysisResult> {
     let correlation_id = analysis_id.to_string();
 
     info!("Début traitement analyse: {}", analysis_id);
@@ -199,24 +276,14 @@ pub async fn process_single_job(
             .with_correlation(correlation_id.clone())
     );
 
-    // Étape 1: Réception & Normalisation (M2, M3)
-    update_stage(analysis_id, AnalysisStage::Reception).await;
+    update_stage(db, analysis_id, AnalysisStage::Reception).await;
     audit_logger.log(events::analysis_submitted(
         &analysis_id.to_string(),
         "user-123",
         "TEXTE"
     ).with_correlation(correlation_id.clone()));
 
-    // Simulation: contenu normalisé
-    let normalized = NormalizedContent {
-        text: "Contenu d'exemple pour test du pipeline ProofNews.".to_string(),
-        language: "fr".to_string(),
-        metadata: HashMap::new(),
-        content_hash_bytes: vec![0u8; 32],
-    };
-
-    // Étape 2: Extraction d'affirmations (M4)
-    update_stage(analysis_id, AnalysisStage::Extraction).await;
+    update_stage(db, analysis_id, AnalysisStage::Extraction).await;
     let claims = extract_claims(llm_client, &normalized.text, &normalized.language).await?;
     audit_logger.log(
         AuditEvent::new(crate::audit::AuditAction::ExtractionCompleted, Some("system".to_string()))
@@ -226,7 +293,7 @@ pub async fn process_single_job(
     );
 
     if claims.is_empty() {
-        return Ok(AnalysisResult {
+        let result = AnalysisResult {
             analysis_id,
             statut: AnalysisStage::Termine,
             langue: normalized.language,
@@ -236,7 +303,7 @@ pub async fn process_single_job(
             sources: vec![],
             verdicts: vec![],
             verdict_global: VerdictCode::V6,
-            score_confiance: ConfidenceScore { value: 0, label: "Faible".to_string() },
+            score_confiance: ConfidenceScore { value: 0, label: "Sans objet".into() },
             explication: "Aucune affirmation vérifiable trouvée.".to_string(),
             limites: vec!["Pas d'affirmation vérifiable".to_string()],
             analysis_hash: String::new(),
@@ -247,11 +314,27 @@ pub async fn process_single_job(
             appels_externes: 0,
             terminee_le: Some(Utc::now()),
             cause_echec: None,
-        });
+        };
+        if let Some(db) = db {
+            db.insert(
+                "verdicts",
+                &json!([{
+                    "analysis_id": analysis_id,
+                    "claim_id": null,
+                    "code": "V6",
+                    "explication": result.explication,
+                    "limites": "Pas d'affirmation vérifiable"
+                }]),
+            )
+            .await
+            .map_err(|err| anyhow::anyhow!("{err}"))?;
+            finish_analysis(db, &result, "VERDICT_PRODUIT", "TERMINE").await?;
+        }
+        return Ok(result);
     }
 
     // Étape 3: Recherche documentaire (M5)
-    update_stage(analysis_id, AnalysisStage::Recherche).await;
+    update_stage(db, analysis_id, AnalysisStage::Recherche).await;
     let mut all_sources = Vec::new();
     let mut claim_sources: HashMap<Uuid, Vec<SearchResult>> = HashMap::new();
 
@@ -271,13 +354,16 @@ pub async fn process_single_job(
     );
 
     // Étape 4: Confrontation (M6)
-    update_stage(analysis_id, AnalysisStage::Confrontation).await;
+    update_stage(db, analysis_id, AnalysisStage::Confrontation).await;
     let mut evidences = Vec::new();
 
     for claim in &claims {
         if claim.verifiable {
             let sources = claim_sources.get(&claim.id).cloned().unwrap_or_default();
-            let claim_evidences = confront_sources(llm_client, &claim.texte, &sources).await?;
+            let mut claim_evidences = confront_sources(llm_client, &claim.texte, &sources).await?;
+            for evidence in &mut claim_evidences {
+                evidence.claim_id = claim.id;
+            }
             evidences.extend(claim_evidences);
         }
     }
@@ -290,14 +376,12 @@ pub async fn process_single_job(
     );
 
     // Étape 5: Verdict & Confiance (M6)
-    update_stage(analysis_id, AnalysisStage::Verdict).await;
-    let verdict_results = compute_verdict(&claims, &evidences, &all_sources);
+    update_stage(db, analysis_id, AnalysisStage::Verdict).await;
+    let (verdict_results, confidence) = compute_verdict(&claims, &evidences, &all_sources);
     let verdict_global = verdict_results.iter()
         .find(|v| v.claim_id.is_none())
         .map(|v| v.code)
         .unwrap_or(VerdictCode::V6);
-
-    let confidence = compute_confidence(&verdict_results, &all_sources);
 
     // Explication via LLM (avec garde-fou code)
     let explanation = redact_explanation(llm_client, &verdict_results, &evidences, &all_sources).await?;
@@ -330,7 +414,7 @@ pub async fn process_single_job(
     let content_hash = format!("0x{}", hex::encode(&normalized.content_hash_bytes));
 
     // Étape 6: Ancrage blockchain (M9 - BF-017)
-    update_stage(analysis_id, AnalysisStage::Ancrage).await;
+    update_stage(db, analysis_id, AnalysisStage::Ancrage).await;
     audit_logger.log(events::anchor_submitted(&analysis_id.to_string(), &analysis_hash));
 
     let anchor_result = chain_service
@@ -363,10 +447,48 @@ pub async fn process_single_job(
             .with_correlation(correlation_id.clone())
     );
 
-    // Résultat final
+    let claim_rows = json!(claims.iter().map(|claim| json!({
+        "id": claim.id,
+        "analysis_id": analysis_id,
+        "texte": claim.texte,
+        "verifiable": claim.verifiable,
+        "rang": claim.rang,
+        "centrale": claim.centrale,
+    })).collect::<Vec<_>>());
+    let source_rows = json!(all_sources.iter().map(|source| json!({
+        "id": source.id,
+        "analysis_id": analysis_id,
+        "url": source.url,
+        "domaine": source.domaine,
+        "niveau": source.niveau.to_string(),
+        "titre": source.titre,
+        "date_publication": source.date_publication,
+        "extrait_conserve": source.extrait,
+        "empreinte_texte": source.content_hash,
+        "consultee_le": source.consulted_at,
+    })).collect::<Vec<_>>());
+    let evidence_rows = json!(evidences.iter().map(|evidence| json!({
+        "claim_id": evidence.claim_id,
+        "source_id": evidence.source_id,
+        "relation": evidence.relation.to_string(),
+        "extrait": evidence.extrait,
+    })).collect::<Vec<_>>());
+    let verdict_rows = json!(verdict_results.iter().map(|verdict| json!({
+        "analysis_id": analysis_id,
+        "claim_id": verdict.claim_id,
+        "code": verdict.code.to_string(),
+        "explication": verdict.explication,
+        "limites": verdict.limites.join(" "),
+    })).collect::<Vec<_>>());
+
+    let ancrage_reel = anchor_result.success
+        && anchor_result
+            .tx_hash
+            .as_deref()
+            .is_some_and(|hash| !hash.contains("mock"));
     let result = AnalysisResult {
         analysis_id,
-        statut: if anchor_result.success { AnalysisStage::Termine } else { AnalysisStage::Echec },
+        statut: if ancrage_reel { AnalysisStage::Termine } else { AnalysisStage::Ancrage },
         langue: normalized.language,
         modele: config.llm.model.clone(),
         version_invite: config.llm.prompt_version.clone(),
@@ -396,11 +518,7 @@ pub async fn process_single_job(
         limites: vec!["Heuristique, non probabiliste".to_string(), "Dépend de la qualité des sources".to_string()],
         analysis_hash,
         content_hash,
-        cause_echec: if anchor_result.success {
-            None
-        } else {
-            anchor_result.error.clone()
-        },
+        cause_echec: if ancrage_reel { None } else { anchor_result.error.clone() },
         anchor_result: Some(anchor_result),
         verification_result: Some(verification_result),
         jetons_consommes: 0,
@@ -414,98 +532,227 @@ pub async fn process_single_job(
         result.score_confiance.value,
     ).with_correlation(correlation_id));
 
+    if let Some(db) = db {
+        persist_result(db, &result, &claim_rows, &source_rows, &evidence_rows, &verdict_rows, &canonical_doc, ancrage_reel).await?;
+    }
+
     info!("Analyse {} terminée: {:?}", analysis_id, result.statut);
     Ok(result)
 }
 
-/// Met à jour l'étape (persistance en base)
-async fn update_stage(analysis_id: Uuid, stage: AnalysisStage) {
-    // TODO: UPDATE analyses SET etape = $1 WHERE id = $2
-    info!("Analyse {}: étape -> {}", analysis_id, stage);
+async fn update_stage(db: Option<&Db>, analysis_id: Uuid, stage: AnalysisStage) {
+    info!("Analyse {analysis_id}: étape -> {stage}");
+    let Some(db) = db else { return };
+    let etape = match stage {
+        AnalysisStage::Reception => "RECEPTION",
+        AnalysisStage::Extraction => "EXTRACTION",
+        AnalysisStage::Recherche => "RECHERCHE",
+        AnalysisStage::Confrontation => "CONFRONTATION",
+        AnalysisStage::Verdict => "VERDICT",
+        AnalysisStage::Ancrage => "ANCRAGE",
+        AnalysisStage::Termine => "TERMINE",
+        AnalysisStage::Echec => "ECHEC",
+    };
+    if let Err(err) = db
+        .patch_analysis(
+            &analysis_id.to_string(),
+            &AnalysisPatch {
+                etape: Some(etape.into()),
+                statut: Some("EN_COURS".into()),
+                ..AnalysisPatch::empty()
+            },
+        )
+        .await
+    {
+        warn!("étape non enregistrée: {err}");
+    }
 }
 
-/// Verdict par affirmation puis verdict global. Le code tranche, pas le modèle.
 fn compute_verdict(
     claims: &[crate::llm::ExtractedClaim],
     evidences: &[Evidence],
     sources: &[SearchResult],
-) -> Vec<VerdictResult> {
+) -> (Vec<VerdictResult>, ConfidenceScore) {
     use crate::llm::EvidenceRelation;
+    use proofnews_verdict::{
+        evaluate, AnalysisInput, ClaimInput, ConfidenceLabel, Evidence as RuleEvidence, Relation, Reliability,
+    };
+
+    let inputs = claims
+        .iter()
+        .map(|claim| ClaimInput {
+            id: claim.id.to_string(),
+            verifiable: claim.verifiable,
+            centrale: claim.centrale,
+            opinion_or_prediction: !claim.verifiable,
+            language_unsupported: false,
+            critical_service_failed: false,
+            llm_proposal: None,
+            evidences: evidences
+                .iter()
+                .filter(|evidence| evidence.claim_id == claim.id)
+                .filter_map(|evidence| {
+                    let source = sources.iter().find(|source| source.id == evidence.source_id)?;
+                    Some(RuleEvidence {
+                        source_id: source.id.to_string(),
+                        domain: source.domaine.clone(),
+                        dispatch_id: None,
+                        level: match source.niveau {
+                            SourceLevel::N1 => Reliability::N1,
+                            SourceLevel::N2 => Reliability::N2,
+                            SourceLevel::N3 => Reliability::N3,
+                            SourceLevel::N4 => Reliability::N4,
+                        },
+                        relation: match evidence.relation {
+                            EvidenceRelation::Soutient => Relation::Soutient,
+                            EvidenceRelation::Contredit => Relation::Contredit,
+                            EvidenceRelation::Nuance => Relation::Nuance,
+                            EvidenceRelation::SansRapport => Relation::SansRapport,
+                            EvidenceRelation::NonEvaluee => Relation::NonEvaluee,
+                        },
+                        excerpt: evidence.extrait.clone(),
+                        source_text: source.extrait.clone(),
+                    })
+                })
+                .collect(),
+        })
+        .collect();
+
+    let evaluated = evaluate(&AnalysisInput {
+        claims: inputs,
+        indirect_media: false,
+        coverage: None,
+        freshness: None,
+    });
 
     let mut results = Vec::new();
-    for claim in claims {
-        if !claim.verifiable {
-            results.push(VerdictResult {
-                claim_id: Some(claim.id),
-                code: VerdictCode::V6,
-                explication: "Affirmation non vérifiable (opinion, prédiction, jugement de valeur).".into(),
-                limites: vec!["Non applicable".into()],
-            });
-            continue;
-        }
-        let claim_evidences: Vec<_> = evidences.iter().filter(|e| e.claim_id == claim.id).collect();
-        if claim_evidences.is_empty() {
-            results.push(VerdictResult {
-                claim_id: Some(claim.id),
-                code: VerdictCode::V6,
-                explication: "Aucune source trouvée pour vérifier cette affirmation.".into(),
-                limites: vec!["Recherche infructueuse".into()],
-            });
-            continue;
-        }
-        let mut soutient = 0;
-        let mut contredit = 0;
-        let mut nuance = 0;
-        for ev in claim_evidences {
-            let source = sources.iter().find(|s| s.id == ev.source_id);
-            if let Some(src) = source {
-                if src.extrait.contains(&ev.extrait) || ev.extrait.contains(&src.extrait) {
-                    match ev.relation {
-                        EvidenceRelation::Soutient => soutient += 1,
-                        EvidenceRelation::Contredit => contredit += 1,
-                        EvidenceRelation::Nuance => nuance += 1,
-                        _ => {}
-                    }
-                }
-            }
-        }
-        let code = if contredit > 0 && soutient == 0 && nuance == 0 {
-            VerdictCode::V5
-        } else if contredit > 0 && (soutient > 0 || nuance > 0) {
-            VerdictCode::V3
-        } else if soutient > 0 && contredit == 0 && nuance == 0 {
-            VerdictCode::V1
-        } else if soutient > 0 && nuance > 0 {
-            VerdictCode::V2
-        } else if nuance > 0 {
-            VerdictCode::V3
+    for claim in &evaluated.claims {
+        let claim_id = Uuid::parse_str(&claim.id).ok();
+        let explication = if claim.missing.is_empty() {
+            format!("Verdict {} produit par les règles de confrontation.", claim.code)
         } else {
-            VerdictCode::V6
-        };
-        let explication = match code {
-            VerdictCode::V1 => format!("L'affirmation est soutenue par {soutient} source(s) fiable(s)."),
-            VerdictCode::V2 => format!("L'affirmation est globalement soutenue ({soutient}) mais avec des nuances ({nuance})."),
-            VerdictCode::V3 => format!("Les sources contrastent : {soutient} soutiennent, {contredit} contredisent, {nuance} nuancent."),
-            VerdictCode::V4 => format!("L'affirmation est contredite par {contredit} source(s)."),
-            VerdictCode::V5 => format!("L'affirmation est fermement contredite par {contredit} source(s)."),
-            VerdictCode::V6 => "Preuves insuffisantes pour trancher.".into(),
+            claim
+                .missing
+                .iter()
+                .map(|reason| reason.message())
+                .collect::<Vec<_>>()
+                .join(" ")
         };
         results.push(VerdictResult {
-            claim_id: Some(claim.id),
-            code,
+            claim_id,
+            code: claim.code,
             explication,
             limites: vec!["Basé sur les sources accessibles au moment de l'analyse".into()],
         });
     }
-    let claim_codes: Vec<VerdictCode> = results.iter().map(|r| r.code).collect();
-    let global_code = proofnews_verdict::compute_global_verdict(&claim_codes);
+    let explication = if evaluated.missing.is_empty() {
+        format!("Verdict global {}.", evaluated.global)
+    } else {
+        evaluated
+            .missing
+            .iter()
+            .map(|reason| reason.message())
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
     results.push(VerdictResult {
         claim_id: None,
-        code: global_code,
-        explication: format!("Verdict global {global_code}."),
+        code: evaluated.global,
+        explication,
         limites: vec!["Verdict heuristique, non probabiliste".into()],
     });
-    results
+    let label = match evaluated.confidence.label {
+        ConfidenceLabel::Faible => "Faible",
+        ConfidenceLabel::Moyen => "Moyen",
+        ConfidenceLabel::Eleve => "Élevé",
+        ConfidenceLabel::SansObjet => "Sans objet",
+    };
+    (
+        results,
+        ConfidenceScore {
+            value: evaluated.confidence.raw_score,
+            label: label.to_string(),
+        },
+    )
+}
+
+async fn persist_result(
+    db: &Db,
+    result: &AnalysisResult,
+    claim_rows: &Value,
+    source_rows: &Value,
+    evidence_rows: &Value,
+    verdict_rows: &Value,
+    document: &Value,
+    ancrage_reel: bool,
+) -> Result<()> {
+    db.insert("claims", claim_rows).await.map_err(|err| anyhow::anyhow!("{err}"))?;
+    db.insert("sources", source_rows).await.map_err(|err| anyhow::anyhow!("{err}"))?;
+    db.insert("evidences", evidence_rows).await.map_err(|err| anyhow::anyhow!("{err}"))?;
+    db.insert("verdicts", verdict_rows).await.map_err(|err| anyhow::anyhow!("{err}"))?;
+    let fingerprint_id = Uuid::new_v4();
+    db.insert(
+        "fingerprints",
+        &json!([{
+            "id": fingerprint_id,
+            "analysis_id": result.analysis_id,
+            "analysis_hash": result.analysis_hash,
+            "content_hash": result.content_hash,
+            "document": document,
+        }]),
+    )
+    .await
+    .map_err(|err| anyhow::anyhow!("{err}"))?;
+    if ancrage_reel {
+        if let Some(anchor) = &result.anchor_result {
+            db.insert(
+                "chain_txs",
+                &json!([{
+                    "fingerprint_id": fingerprint_id,
+                    "reseau": "sepolia",
+                    "chain_id": 11155111,
+                    "contrat": std::env::var("CONTRACT_ADDRESS").unwrap_or_else(|_| "non-configure".into()),
+                    "tx_hash": anchor.tx_hash,
+                    "bloc": anchor.block_number,
+                    "statut": "CONFIRMED",
+                }]),
+            )
+            .await
+            .map_err(|err| anyhow::anyhow!("{err}"))?;
+        }
+    }
+    let (statut, etape) = if ancrage_reel {
+        ("ANCREE", "TERMINE")
+    } else {
+        ("ANCRAGE_EN_ATTENTE", "ANCRAGE")
+    };
+    finish_analysis(db, result, statut, etape).await
+}
+
+async fn finish_analysis(db: &Db, result: &AnalysisResult, statut: &str, etape: &str) -> Result<()> {
+    let libelle = match result.score_confiance.label.as_str() {
+        "Faible" => "FAIBLE",
+        "Moyen" => "MOYEN",
+        "Sans objet" => "SANS_OBJET",
+        _ => "ELEVE",
+    };
+    db.patch_raw(
+        "analyses",
+        &result.analysis_id.to_string(),
+        &json!({
+            "statut": statut,
+            "etape": etape,
+            "langue": result.langue,
+            "modele": result.modele,
+            "version_invite": result.version_invite,
+            "score_confiance": result.score_confiance.value,
+            "libelle_confiance": libelle,
+            "terminee_le": result.terminee_le,
+            "cause_echec": result.cause_echec,
+        }),
+    )
+    .await
+    .map_err(|err| anyhow::anyhow!("{err}"))
 }
 
 /// Calcule le score de confiance global (RG-013)

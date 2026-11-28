@@ -121,7 +121,7 @@ router.get('/quotas', requireAdmin, async (req: Request, res: Response) => {
 
   const { data, error } = await supabase
     .from('profiles')
-    .select('id, email, quota_jour, statut, role, cree_le')
+    .select('id, quota_jour, statut, role, cree_le')
     .order('cree_le', { ascending: false });
 
   if (error) {
