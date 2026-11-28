@@ -7,6 +7,7 @@ import helmet from "helmet";
 import morgan from "morgan";
 import { canonicalize } from "@proofnews/canonical";
 import { verdictCodes } from "@proofnews/verdict";
+import { analysesRouter } from "./http/analyses.js";
 
 dotenv.config();
 
@@ -16,6 +17,7 @@ app.use(helmet());
 app.use(cors());
 app.use(express.json({ limit: "1mb" }));
 app.use(morgan("dev"));
+app.use("/api", analysesRouter);
 
 app.get("/health", (_req, res) => {
   res.json({
