@@ -9,6 +9,12 @@ declare global {
       supabase?: SupabaseClient;
       adminUser?: { id: string; email: string | null };
       verifierUser?: { id: string; email: string | null };
+      file?: {
+        buffer: Buffer;
+        mimetype: string;
+        size: number;
+        originalname: string;
+      };
       user?: {
         id: string;
         email: string | null;

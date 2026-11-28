@@ -35,7 +35,14 @@ impl Default for LlmConfig {
             temperature: 0.1,
             timeout_secs: 60,
             max_retries: 2,
-            base_url: None,
+            base_url: std::env::var("LLM_BASE_URL").ok().map(|value| {
+                let trimmed = value.trim_end_matches('/').to_string();
+                if trimmed.ends_with("/chat/completions") {
+                    trimmed
+                } else {
+                    format!("{trimmed}/chat/completions")
+                }
+            }),
         }
     }
 }
@@ -161,6 +168,83 @@ impl LlmClient {
 
         let response = self.provider.complete(&prompt, &schema).await?;
         parse_confrontation_response(response)
+    }
+
+    /// OCR et description prudente. Un échec ne doit pas être présenté comme une preuve.
+    pub async fn describe_image(&self, bytes: &[u8], mime: &str, caption: &str) -> Result<String> {
+        if self.config.provider == "mock" || self.config.api_key.is_empty() || bytes.len() > 4_000_000 {
+            return Ok(
+                "Description multimodale indisponible. Seuls la légende, le contexte et les métadonnées sont utilisés."
+                    .to_string(),
+            );
+        }
+        let root = api_root(&self.config);
+        let model = std::env::var("LLM_VISION_MODEL")
+            .unwrap_or_else(|_| "meta-llama/llama-4-scout-17b-16e-instruct".to_string());
+        let data = base64::Engine::encode(&base64::engine::general_purpose::STANDARD, bytes);
+        let consigne = format!(
+            "Décris l'image et recopie tout texte lisible. N'affirme jamais qu'elle est authentique, truquée ou générée. Légende fournie : {caption}. Français, 150 mots maximum."
+        );
+        let body = json!({
+            "model": model,
+            "temperature": 0.1,
+            "max_tokens": 400,
+            "messages": [{
+                "role": "user",
+                "content": [
+                    { "type": "text", "text": consigne },
+                    { "type": "image_url", "image_url": { "url": format!("data:{mime};base64,{data}") } }
+                ]
+            }]
+        });
+        let response = self
+            .http
+            .post(format!("{root}/chat/completions"))
+            .header("Authorization", format!("Bearer {}", self.config.api_key))
+            .json(&body)
+            .send()
+            .await
+            .context("description image")?
+            .json::<Value>()
+            .await
+            .context("réponse image")?;
+        response["choices"][0]["message"]["content"]
+            .as_str()
+            .map(str::trim)
+            .filter(|texte| !texte.is_empty())
+            .map(str::to_string)
+            .context("description vide")
+    }
+
+    pub async fn transcribe_audio(&self, wav: &[u8]) -> Result<String> {
+        if self.config.provider == "mock" || self.config.api_key.is_empty() {
+            anyhow::bail!("transcription indisponible");
+        }
+        let root = api_root(&self.config);
+        let model = std::env::var("LLM_WHISPER_MODEL").unwrap_or_else(|_| "whisper-large-v3-turbo".to_string());
+        let part = reqwest::multipart::Part::bytes(wav.to_vec())
+            .file_name("audio.wav")
+            .mime_str("audio/wav")?;
+        let form = reqwest::multipart::Form::new()
+            .text("model", model)
+            .part("file", part);
+        let response = self
+            .http
+            .post(format!("{root}/audio/transcriptions"))
+            .header("Authorization", format!("Bearer {}", self.config.api_key))
+            .multipart(form)
+            .send()
+            .await
+            .context("transcription")?
+            .json::<Value>()
+            .await
+            .context("réponse transcription")?;
+        response["text"]
+            .as_str()
+            .map(str::trim)
+            .filter(|texte| !texte.is_empty())
+            .map(str::to_string)
+            .context("transcription vide")
     }
 
     /// Rédige l'explication finale (BF-013, BF-014)
@@ -441,6 +525,16 @@ fn parse_confrontation_response(response: Value) -> Result<Vec<Evidence>> {
     }
 
     Ok(evidences)
+}
+
+fn api_root(config: &LlmConfig) -> String {
+    let brut = config
+        .base_url
+        .clone()
+        .unwrap_or_else(|| "https://api.openai.com/v1/chat/completions".to_string());
+    brut.trim_end_matches('/')
+        .trim_end_matches("/chat/completions")
+        .to_string()
 }
 
 // ===== Fournisseurs LLM =====

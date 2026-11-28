@@ -191,12 +191,191 @@ async fn normalize_text(text: &str, contexte: Option<&str>) -> Result<Normalizat
     })
 }
 
-async fn normalize_image(_path_or_base64: &str, _contexte: Option<&str>) -> Result<NormalizationResult> {
-    Err(anyhow::anyhow!("BF-008 Image non implémenté"))
+pub struct MediaFacts {
+    pub mime: String,
+    pub extension: String,
+    pub notes: Vec<String>,
 }
 
-async fn normalize_video(_path_or_url: &str, _contexte: Option<&str>) -> Result<NormalizationResult> {
-    Err(anyhow::anyhow!("BF-009 Vidéo non implémenté"))
+pub fn inspect_image(bytes: &[u8]) -> Result<MediaFacts> {
+    if bytes.len() >= 3 && bytes[0] == 0xff && bytes[1] == 0xd8 && bytes[2] == 0xff {
+        let mut notes = vec!["Format JPEG.".into()];
+        if let Some((width, height)) = jpeg_size(bytes) {
+            notes.push(format!("Dimensions {width}×{height}."));
+        }
+        notes.extend(jpeg_exif_notes(bytes));
+        return Ok(MediaFacts { mime: "image/jpeg".into(), extension: "jpg".into(), notes });
+    }
+    if bytes.len() >= 24 && bytes.starts_with(&[0x89, 0x50, 0x4e, 0x47]) {
+        let width = u32::from_be_bytes([bytes[16], bytes[17], bytes[18], bytes[19]]);
+        let height = u32::from_be_bytes([bytes[20], bytes[21], bytes[22], bytes[23]]);
+        return Ok(MediaFacts {
+            mime: "image/png".into(),
+            extension: "png".into(),
+            notes: vec![
+                format!("Format PNG. Dimensions {width}×{height}."),
+                "Aucune métadonnée EXIF lue. C'est fréquent, et ce n'est pas un indice de manipulation.".into(),
+            ],
+        });
+    }
+    if bytes.len() >= 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
+        return Ok(MediaFacts {
+            mime: "image/webp".into(),
+            extension: "webp".into(),
+            notes: vec![
+                "Format WebP.".into(),
+                "Aucune métadonnée EXIF lue. C'est fréquent, et ce n'est pas un indice de manipulation.".into(),
+            ],
+        });
+    }
+    anyhow::bail!("image illisible")
+}
+
+pub fn inspect_video(bytes: &[u8]) -> Result<MediaFacts> {
+    if bytes.len() >= 12 && &bytes[4..8] == b"ftyp" {
+        return Ok(MediaFacts {
+            mime: "video/mp4".into(),
+            extension: "mp4".into(),
+            notes: vec!["Conteneur MP4. Aucune détection de deepfake n'est effectuée.".into()],
+        });
+    }
+    if bytes.len() >= 4 && bytes[0] == 0x1a && bytes[1] == 0x45 && bytes[2] == 0xdf && bytes[3] == 0xa3 {
+        return Ok(MediaFacts {
+            mime: "video/webm".into(),
+            extension: "webm".into(),
+            notes: vec!["Conteneur WebM. Aucune détection de deepfake n'est effectuée.".into()],
+        });
+    }
+    anyhow::bail!("vidéo illisible")
+}
+
+pub fn ffmpeg_extract(bytes: &[u8], extension: &str) -> (Option<Vec<u8>>, Vec<Vec<u8>>) {
+    let dir = std::env::temp_dir().join(format!("proofnews-{}", uuid::Uuid::new_v4()));
+    if std::fs::create_dir_all(&dir).is_err() {
+        return (None, Vec::new());
+    }
+    let source = dir.join(format!("source.{extension}"));
+    if std::fs::write(&source, bytes).is_err() {
+        let _ = std::fs::remove_dir_all(&dir);
+        return (None, Vec::new());
+    }
+    let wav_path = dir.join("audio.wav");
+    let audio = std::process::Command::new("ffmpeg")
+        .args(["-y", "-i"])
+        .arg(&source)
+        .args(["-vn", "-ac", "1", "-ar", "16000", "-f", "wav"])
+        .arg(&wav_path)
+        .output()
+        .ok()
+        .filter(|output| output.status.success())
+        .and_then(|_| std::fs::read(&wav_path).ok())
+        .filter(|audio| !audio.is_empty());
+    let mut frames = Vec::new();
+    for index in 1..=3 {
+        let frame = dir.join(format!("frame-{index}.jpg"));
+        let extracted = std::process::Command::new("ffmpeg")
+            .args(["-y", "-ss", &format!("{}", index * 2), "-i"])
+            .arg(&source)
+            .args(["-frames:v", "1", "-q:v", "5"])
+            .arg(&frame)
+            .output()
+            .ok()
+            .filter(|output| output.status.success())
+            .and_then(|_| std::fs::read(&frame).ok());
+        if let Some(jpeg) = extracted {
+            if !jpeg.is_empty() {
+                frames.push(jpeg);
+            }
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+    (audio, frames)
+}
+
+fn jpeg_size(bytes: &[u8]) -> Option<(u16, u16)> {
+    let mut index = 2;
+    while index + 9 < bytes.len() {
+        if bytes[index] != 0xff {
+            index += 1;
+            continue;
+        }
+        let marker = bytes[index + 1];
+        if marker == 0xc0 || marker == 0xc2 {
+            let height = u16::from_be_bytes([bytes[index + 5], bytes[index + 6]]);
+            let width = u16::from_be_bytes([bytes[index + 7], bytes[index + 8]]);
+            return Some((width, height));
+        }
+        if index + 3 >= bytes.len() {
+            break;
+        }
+        let length = u16::from_be_bytes([bytes[index + 2], bytes[index + 3]]) as usize;
+        if length < 2 {
+            break;
+        }
+        index += 2 + length;
+    }
+    None
+}
+
+fn jpeg_exif_notes(bytes: &[u8]) -> Vec<String> {
+    let mut index = 2;
+    while index + 4 < bytes.len() {
+        if bytes[index] != 0xff {
+            break;
+        }
+        let marker = bytes[index + 1];
+        let length = u16::from_be_bytes([bytes[index + 2], bytes[index + 3]]) as usize;
+        if length < 2 || index + 2 + length > bytes.len() {
+            break;
+        }
+        if marker == 0xe1 {
+            let segment = &bytes[index + 4..index + 2 + length];
+            if segment.starts_with(b"Exif\0\0") {
+                return vec!["Métadonnées EXIF présentes. Elles ne prouvent ni l'authenticité ni une manipulation.".into()];
+            }
+        }
+        if marker == 0xda {
+            break;
+        }
+        index += 2 + length;
+    }
+    vec!["Aucune métadonnée EXIF. C'est fréquent après un partage, et ce n'est pas un indice de manipulation.".into()]
+}
+
+pub fn normalized_from_notes(text: String) -> NormalizedContent {
+    let cleaned = clean_text(&text);
+    let language = detect_language(&cleaned).unwrap_or_else(|| "und".to_string());
+    let mut metadata = HashMap::new();
+    let signals = alert_signals(&cleaned);
+    if !signals.is_empty() {
+        metadata.insert("signaux_alerte".to_string(), signals.join(","));
+    }
+    NormalizedContent {
+        text: cleaned,
+        language,
+        metadata,
+        content_hash_bytes: compute_content_hash(&cleaned),
+    }
+}
+
+pub fn media_document(kind: &str, notes: &[String], caption: &str, contexte: &str, observation: &str, warnings: &[String]) -> String {
+    let mut parts = vec![format!(
+        "{kind}. Les indices ci-dessous ne concluent pas à une manipulation ni à l'authenticité du média."
+    )];
+    parts.extend(notes.iter().cloned());
+    if !caption.trim().is_empty() {
+        parts.push(format!("Légende ou transcription : {}", caption.trim()));
+    }
+    if !contexte.trim().is_empty() {
+        parts.push(format!("Contexte : {}", contexte.trim()));
+    }
+    if !observation.trim().is_empty() {
+        parts.push(format!("Observation : {}", observation.trim()));
+    }
+    for warning in warnings {
+        parts.push(format!("Avertissement : {warning}"));
+    }
+    clean_text(&parts.join("\n"))
 }
 
 fn validate_and_guard_url(url_str: &str) -> Result<Url> {
