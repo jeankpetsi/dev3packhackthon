@@ -2,6 +2,9 @@ node_modules/
 target/
 dist/
 build/
+.env
+.env.local
+.env.*.local
 coverage/
 contracts/cache/
 contracts/artifacts/

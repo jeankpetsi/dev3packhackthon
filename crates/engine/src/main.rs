@@ -12,9 +12,11 @@ mod rtk_integration;
 mod search;
 mod ssrf;
 
+use std::path::PathBuf;
+
 use anyhow::Result;
 use clap::{Parser, Subcommand};
-use dotenvy::dotenv;
+use dotenvy::from_path;
 use tracing::info;
 use tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt};
 
@@ -60,7 +62,8 @@ async fn main() -> Result<()> {
         .with(tracing_subscriber::fmt::layer().with_target(false))
         .init();
 
-    dotenv().ok();
+    let racine = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+    from_path(racine.join(".env")).ok();
 
     let cli = Cli::parse();
 
