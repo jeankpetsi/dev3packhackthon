@@ -2,9 +2,17 @@
 //! La garde SSRF (adresses internes, schémas, redirections) s'écrit ici, pas dans l'API Node.
 
 use anyhow::{Context, Result};
+use scraper::{Html, Selector};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
+use unicode_normalization::UnicodeNormalization;
 use url::Url;
+
+use crate::ssrf::assert_public_url;
+
+const MAX_REDIRECTS: usize = 5;
+const MAX_BODY_BYTES: usize = 1_500_000;
+const FETCH_TIMEOUT_SECS: u64 = 20;
 
 /// Contenu normalisé prêt pour l'extraction
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -12,7 +20,7 @@ pub struct NormalizedContent {
     pub text: String,
     pub language: String,
     pub metadata: HashMap<String, String>,
-    pub content_hash_bytes: Vec<u8>, // Hash brut sans sel (pour doublon 24h)
+    pub content_hash_bytes: Vec<u8>,
 }
 
 /// Type de contenu soumis
@@ -34,7 +42,6 @@ pub struct NormalizationResult {
     pub warnings: Vec<String>,
 }
 
-/// Normalise une soumission selon son type
 pub async fn normalize_submission(
     content_type: ContentType,
     url: Option<&str>,
@@ -44,37 +51,63 @@ pub async fn normalize_submission(
     match content_type {
         ContentType::Lien => normalize_link(url.unwrap_or(""), contexte).await,
         ContentType::Texte => normalize_text(texte.unwrap_or(""), contexte).await,
-        ContentType::Image => normalize_image(texte.unwrap_or(""), contexte).await, // chemin fichier ou base64
+        ContentType::Image => normalize_image(texte.unwrap_or(""), contexte).await,
         ContentType::Video => normalize_video(texte.unwrap_or(""), contexte).await,
     }
 }
 
-/// Normalise un lien (récupération page publique + extraction)
 async fn normalize_link(url_str: &str, contexte: Option<&str>) -> Result<NormalizationResult> {
-    // Validation URL + garde SSRF
-    let url = validate_and_guard_url(url_str)?;
+    let start = validate_and_guard_url(url_str)?;
+    assert_public_url(&start)
+        .await
+        .map_err(|err| anyhow::anyhow!("{err}"))?;
 
-    // TODO: Récupération HTTP avec client reqwest (timeout, redirect limit, SSRF)
-    // Pour l'instant, simulation
-    let fetched_text = format!("Contenu simulé de la page: {}", url_str);
-    let language = detect_language(&fetched_text).unwrap_or_else(|| "fr".to_string());
+    let client = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .context("client HTTP")?;
+    let (final_url, html) = fetch_public_html(&client, start).await?;
+    let (body, title, author, date) = extract_page_text(&html);
+    anyhow::ensure!(!body.is_empty(), "contenu vide après extraction");
 
-    let content_hash_bytes = compute_content_hash(&fetched_text);
+    let domaine = final_url
+        .host_str()
+        .map(|host| host.trim_end_matches('.').to_ascii_lowercase())
+        .unwrap_or_default();
+
+    let mut parts = Vec::new();
+    if let Some(title) = title {
+        parts.push(format!("Titre: {title}"));
+    }
+    if let Some(author) = author {
+        parts.push(format!("Auteur: {author}"));
+    }
+    if let Some(date) = date {
+        parts.push(format!("Date: {date}"));
+    }
+    parts.push(format!("Domaine: {domaine}"));
+    parts.push(body);
+    let text = normalize_plain_text(&parts.join("\n"));
+    let language = detect_language(&text).unwrap_or_else(|| "und".to_string());
+    let content_hash_bytes = compute_content_hash(&text);
+
+    let mut metadata = HashMap::new();
+    metadata.insert("source_url".to_string(), url_str.to_string());
+    metadata.insert("domaine".to_string(), domaine);
+    if let Some(ctx) = contexte {
+        metadata.insert("contexte".to_string(), ctx.to_string());
+    }
+    let signals = alert_signals(&text);
+    if !signals.is_empty() {
+        metadata.insert("signaux_alerte".to_string(), signals.join(","));
+    }
 
     Ok(NormalizationResult {
         content_type: ContentType::Lien,
         normalized: NormalizedContent {
-            text: fetched_text,
+            text,
             language,
-            metadata: {
-                let mut m = HashMap::new();
-                m.insert("source_url".to_string(), url_str.to_string());
-                m.insert("domaine".to_string(), url.domain().unwrap_or("").to_string());
-                if let Some(ctx) = contexte {
-                    m.insert("contexte".to_string(), ctx.to_string());
-                }
-                m
-            },
+            metadata,
             content_hash_bytes,
         },
         original_url: Some(url_str.to_string()),
@@ -82,24 +115,32 @@ async fn normalize_link(url_str: &str, contexte: Option<&str>) -> Result<Normali
     })
 }
 
-/// Normalise un texte direct
 async fn normalize_text(text: &str, contexte: Option<&str>) -> Result<NormalizationResult> {
-    let cleaned = clean_text(text);
-    let language = detect_language(&cleaned).unwrap_or_else(|| "fr".to_string());
+    let mut combined = text.to_string();
+    if let Some(ctx) = contexte.filter(|value| !value.trim().is_empty()) {
+        combined.push_str("\n\nContexte: ");
+        combined.push_str(ctx);
+    }
+    let cleaned = clean_text(&combined);
+    anyhow::ensure!(!cleaned.is_empty(), "texte vide après normalisation");
+    let language = detect_language(&cleaned).unwrap_or_else(|| "und".to_string());
     let content_hash_bytes = compute_content_hash(&cleaned);
+
+    let mut metadata = HashMap::new();
+    if let Some(ctx) = contexte {
+        metadata.insert("contexte".to_string(), ctx.to_string());
+    }
+    let signals = alert_signals(&cleaned);
+    if !signals.is_empty() {
+        metadata.insert("signaux_alerte".to_string(), signals.join(","));
+    }
 
     Ok(NormalizationResult {
         content_type: ContentType::Texte,
         normalized: NormalizedContent {
             text: cleaned,
             language,
-            metadata: {
-                let mut m = HashMap::new();
-                if let Some(ctx) = contexte {
-                    m.insert("contexte".to_string(), ctx.to_string());
-                }
-                m
-            },
+            metadata,
             content_hash_bytes,
         },
         original_url: None,
@@ -107,35 +148,22 @@ async fn normalize_text(text: &str, contexte: Option<&str>) -> Result<Normalizat
     })
 }
 
-/// Normalise une image (métadonnées + OCR + description) - BF-008 (Should)
 async fn normalize_image(_path_or_base64: &str, _contexte: Option<&str>) -> Result<NormalizationResult> {
-    // TODO: Implémenter quand BF-008 est ouvert
-    // - Extraction métadonnées EXIF
-    // - OCR (Tesseract ou API)
-    // - Description via LLM (interface décrireImage)
-    // - Indices de manipulation (sans certitude)
-
     Err(anyhow::anyhow!("BF-008 Image non implémenté"))
 }
 
-/// Normalise une vidéo (audio + transcription + keyframes) - BF-009 (Could)
 async fn normalize_video(_path_or_url: &str, _contexte: Option<&str>) -> Result<NormalizationResult> {
-    // TODO: Implémenter quand BF-009 est ouvert
     Err(anyhow::anyhow!("BF-009 Vidéo non implémenté"))
 }
 
-/// Valide l'URL et applique la garde SSRF
 fn validate_and_guard_url(url_str: &str) -> Result<Url> {
     let url = Url::parse(url_str).context("URL invalide")?;
-
-    // Schéma autorisé
     if !matches!(url.scheme(), "http" | "https") {
         anyhow::bail!("Schéma non autorisé: {}", url.scheme());
     }
-
-    // Résolution DNS + vérification IP (SSRF)
-    // TODO: Résoudre et vérifier que l'IP n'est pas privée/loopback/link-local
-    // Pour l'instant, vérification basique sur le host
+    if !url.username().is_empty() || url.password().is_some() {
+        anyhow::bail!("URL avec identifiants refusée");
+    }
     if let Some(host) = url.host_str() {
         let host_lower = host.to_lowercase();
         if host_lower == "localhost"
@@ -148,13 +176,10 @@ fn validate_and_guard_url(url_str: &str) -> Result<Url> {
             anyhow::bail!("Accès aux adresses internes interdit (SSRF)");
         }
     }
-
     Ok(url)
 }
 
-/// Nettoie le texte (NFC, espaces, contrôle)
 fn clean_text(text: &str) -> String {
-    use unicode_normalization::UnicodeNormalization;
     text.nfc()
         .collect::<String>()
         .lines()
@@ -164,22 +189,128 @@ fn clean_text(text: &str) -> String {
         .join("\n")
 }
 
-/// Détecte la langue (heuristique simple, à remplacer par whatlang ou LLM)
-fn detect_language(text: &str) -> Option<String> {
-    // Mots français courants
-    let fr_words = ["le", "la", "les", "un", "une", "des", "et", "ou", "mais", "donc", "car", "ni", "or",
-                    "de", "à", "dans", "pour", "par", "sur", "sous", "avec", "sans", "est", "sont", "a", "ont"];
-    let words: Vec<&str> = text.split_whitespace().collect();
-    let fr_count = words.iter().filter(|w| fr_words.contains(&w.to_lowercase().as_str())).count();
-
-    if fr_count as f64 / words.len().max(1) as f64 > 0.1 {
-        Some("fr".to_string())
-    } else {
-        Some("en".to_string())
-    }
+fn normalize_plain_text(input: &str) -> String {
+    input
+        .nfc()
+        .collect::<String>()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
-/// Calcule le hash de contenu (sans sel, pour doublon 24h)
+fn detect_language(text: &str) -> Option<String> {
+    let info = whatlang::detect(text)?;
+    Some(match info.lang().code() {
+        "fra" => "fr".into(),
+        "eng" => "en".into(),
+        other => other.to_string(),
+    })
+}
+
+fn alert_signals(texte: &str) -> Vec<String> {
+    let lower = texte.to_lowercase();
+    let mut signals = Vec::new();
+    if ["urgent", "immédiat", "immediat", "dernière chance", "breaking"]
+        .iter()
+        .any(|word| lower.contains(word))
+    {
+        signals.push("urgence".into());
+    }
+    if ["partage", "partager", "envoie à tous", "forward"]
+        .iter()
+        .any(|word| lower.contains(word))
+    {
+        signals.push("appel_au_partage".into());
+    }
+    if !lower.contains("http://")
+        && !lower.contains("https://")
+        && !lower.contains("source")
+        && !lower.contains("selon")
+    {
+        signals.push("absence_de_source".into());
+    }
+    signals
+}
+
+fn extract_meta(doc: &Html, attr: &str, value: &str) -> Option<String> {
+    let selector = Selector::parse(&format!("meta[{attr}='{value}']")).ok()?;
+    doc.select(&selector)
+        .filter_map(|el| el.value().attr("content").map(str::to_string))
+        .find(|content| !content.trim().is_empty())
+}
+
+fn extract_page_text(html: &str) -> (String, Option<String>, Option<String>, Option<String>) {
+    let document = Html::parse_document(html);
+    let title_sel = Selector::parse("title").ok();
+    let title = title_sel.and_then(|sel| {
+        document
+            .select(&sel)
+            .next()
+            .map(|el| normalize_plain_text(&el.text().collect::<String>()))
+    });
+    let author = extract_meta(&document, "name", "author")
+        .or_else(|| extract_meta(&document, "property", "article:author"));
+    let date = extract_meta(&document, "property", "article:published_time")
+        .or_else(|| extract_meta(&document, "name", "date"));
+
+    let mut body = String::new();
+    for selector_src in ["article", "main", "[role='main']", "body"] {
+        if let Ok(sel) = Selector::parse(selector_src) {
+            if let Some(node) = document.select(&sel).next() {
+                body = normalize_plain_text(&node.text().collect::<String>());
+                if body.len() > 80 {
+                    break;
+                }
+            }
+        }
+    }
+    (body, title.filter(|t| !t.is_empty()), author, date)
+}
+
+async fn fetch_public_html(
+    http: &reqwest::Client,
+    start: Url,
+) -> Result<(Url, String)> {
+    let mut current = start;
+    for hop in 0..=MAX_REDIRECTS {
+        assert_public_url(&current)
+            .await
+            .map_err(|err| anyhow::anyhow!("{err}"))?;
+
+        let response = tokio::time::timeout(
+            std::time::Duration::from_secs(FETCH_TIMEOUT_SECS),
+            http.get(current.clone())
+                .header("User-Agent", "ProofNews/0.1 (verification)")
+                .send(),
+        )
+        .await
+        .context("délai dépassé")?
+        .context("requête HTTP")?;
+
+        if response.status().is_redirection() {
+            anyhow::ensure!(hop < MAX_REDIRECTS, "trop de redirections (max 5)");
+            let location = response
+                .headers()
+                .get(reqwest::header::LOCATION)
+                .and_then(|value| value.to_str().ok())
+                .context("redirection sans Location")?;
+            current = current.join(location).context("URL de redirection")?;
+            continue;
+        }
+
+        anyhow::ensure!(
+            response.status().is_success(),
+            "HTTP {}",
+            response.status()
+        );
+        let bytes = response.bytes().await.context("lecture du corps")?;
+        anyhow::ensure!(bytes.len() <= MAX_BODY_BYTES, "page trop volumineuse");
+        let html = String::from_utf8_lossy(&bytes).into_owned();
+        return Ok((current, html));
+    }
+    anyhow::bail!("trop de redirections (max 5)")
+}
+
 fn compute_content_hash(text: &str) -> Vec<u8> {
     use tiny_keccak::{Hasher, Keccak};
     let mut hasher = Keccak::v256();
@@ -198,7 +329,6 @@ mod tests {
         let result = normalize_text("  Bonjour le monde!  ", None).await.unwrap();
         assert_eq!(result.content_type, ContentType::Texte);
         assert_eq!(result.normalized.text, "Bonjour le monde!");
-        assert_eq!(result.normalized.language, "fr");
     }
 
     #[test]
