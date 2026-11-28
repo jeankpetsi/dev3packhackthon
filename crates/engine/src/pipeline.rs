@@ -7,7 +7,10 @@
 
 use crate::audit::{events, AuditEvent, AuditLogger};
 use crate::db::{AnalysisPatch, ClaimedJob, Db};
-use crate::ingest::{normalize_submission, ContentType};
+use crate::ingest::{
+    ffmpeg_extract, inspect_image, inspect_video, media_document, normalize_submission,
+    normalized_from_notes, ContentType,
+};
 use proofnews_canonical::analysis_hash;
 use crate::chain::{AnchorResult, ChainService, SubstrateConfig, VerificationResult};
 use crate::ingest::NormalizedContent;
@@ -209,18 +212,19 @@ pub async fn process_claimed_job(
         "VIDEO" => ContentType::Video,
         _ => ContentType::Texte,
     };
-    let normalized = normalize_submission(
+    let (normalized, indirect_media) = prepare_content(
         kind,
-        job.url_normalisee.as_deref(),
-        job.texte.as_deref(),
-        job.contexte.as_deref(),
+        job,
+        db,
+        llm_client,
     )
-    .await?
-    .normalized;
+    .await?;
+    persist_normalization(db, job, &normalized).await?;
     execute_analysis(
         Some(db),
         analysis_id,
         normalized,
+        indirect_media,
         config,
         llm_client,
         search_client,
@@ -250,6 +254,7 @@ pub async fn process_single_job(
         None,
         analysis_id,
         normalized,
+        false,
         config,
         llm_client,
         search_client,
@@ -259,10 +264,75 @@ pub async fn process_single_job(
     .await
 }
 
+async fn prepare_content(
+    kind: ContentType,
+    job: &ClaimedJob,
+    db: &Db,
+    llm_client: &LlmClient,
+) -> Result<(NormalizedContent, bool)> {
+    if !matches!(kind, ContentType::Image | ContentType::Video) {
+        let normalized = normalize_submission(
+            kind,
+            job.url_normalisee.as_deref(),
+            job.texte.as_deref(),
+            job.contexte.as_deref(),
+        )
+        .await?
+        .normalized;
+        return Ok((normalized, false));
+    }
+    let path = db
+        .storage_path(&job.submission_id)
+        .await
+        .map_err(|err| anyhow::anyhow!("{err}"))?
+        .context("fichier introuvable")?;
+    let bytes = db
+        .download_object(&path)
+        .await
+        .map_err(|err| anyhow::anyhow!("{err}"))?;
+    let caption = job.texte.clone().unwrap_or_default();
+    let contexte = job.contexte.clone().unwrap_or_default();
+    if kind == ContentType::Image {
+        let facts = inspect_image(&bytes)?;
+        let observation = llm_client
+            .describe_image(&bytes, &facts.mime, &caption)
+            .await
+            .unwrap_or_else(|err| format!("Description multimodale indisponible ({err})."));
+        let text = media_document("Image", &facts.notes, &caption, &contexte, &observation, &[]);
+        return Ok((normalized_from_notes(text), true));
+    }
+    let facts = inspect_video(&bytes)?;
+    let mut warnings = Vec::new();
+    let (audio, frames) = ffmpeg_extract(&bytes, &facts.extension);
+    let mut observation = String::new();
+    if let Some(wav) = audio {
+        match llm_client.transcribe_audio(&wav).await {
+            Ok(texte) => observation = format!("Transcription audio : {texte}"),
+            Err(err) => warnings.push(format!("La transcription a échoué ({err}).")),
+        }
+    } else {
+        warnings.push("ffmpeg est absent : audio et images clés non extraits.".into());
+    }
+    for (index, frame) in frames.iter().enumerate() {
+        match llm_client.describe_image(frame, "image/jpeg", "").await {
+            Ok(texte) => observation.push_str(&format!("\nImage clé {} : {texte}", index + 1)),
+            Err(_) => warnings.push(format!("Image clé {} non décrite.", index + 1)),
+        }
+    }
+    if observation.trim().is_empty() && caption.trim().is_empty() {
+        anyhow::bail!(
+            "Vidéo inexploitable. Ajoutez la transcription, ou installez ffmpeg pour extraire l'audio."
+        );
+    }
+    let text = media_document("Vidéo", &facts.notes, &caption, &contexte, &observation, &warnings);
+    Ok((normalized_from_notes(text), true))
+}
+
 async fn execute_analysis(
     db: Option<&Db>,
     analysis_id: Uuid,
     normalized: NormalizedContent,
+    indirect_media: bool,
     config: &PipelineConfig,
     llm_client: &Arc<LlmClient>,
     search_client: &Arc<SearchClient>,
@@ -379,7 +449,7 @@ async fn execute_analysis(
 
     // Étape 5: Verdict & Confiance (M6)
     update_stage(db, analysis_id, AnalysisStage::Verdict).await;
-    let (verdict_results, confidence) = compute_verdict(&claims, &evidences, &all_sources);
+    let (verdict_results, confidence) = compute_verdict(&claims, &evidences, &all_sources, indirect_media);
     let verdict_global = verdict_results.iter()
         .find(|v| v.claim_id.is_none())
         .map(|v| v.code)
@@ -542,6 +612,51 @@ async fn execute_analysis(
     Ok(result)
 }
 
+async fn persist_normalization(
+    db: &Db,
+    job: &ClaimedJob,
+    normalized: &NormalizedContent,
+) -> Result<()> {
+    if matches!(job.content_type.as_str(), "LIEN" | "IMAGE" | "VIDEO") && !normalized.text.is_empty() {
+        db.patch_submission_text(&job.submission_id, &normalized.text)
+            .await
+            .map_err(|err| anyhow::anyhow!("{err}"))?;
+    }
+    let signaux = normalized
+        .metadata
+        .get("signaux_alerte")
+        .map(|raw| {
+            raw.split(',')
+                .map(str::trim)
+                .filter(|item| !item.is_empty())
+                .map(str::to_string)
+                .collect::<Vec<_>>()
+        })
+        .filter(|items| !items.is_empty());
+    let domaine = normalized
+        .metadata
+        .get("domaine")
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty());
+    let niveau = if let Some(domaine) = &domaine {
+        Some(db.domain_level(domaine).await.map_err(|err| anyhow::anyhow!("{err}"))?)
+    } else {
+        None
+    };
+    db.patch_analysis(
+        &job.analysis_id,
+        &AnalysisPatch {
+            langue: Some(normalized.language.clone()),
+            signaux_alerte: signaux,
+            domaine_source: domaine,
+            niveau_domaine: niveau,
+            ..AnalysisPatch::empty()
+        },
+    )
+    .await
+    .map_err(|err| anyhow::anyhow!("{err}"))
+}
+
 async fn update_stage(db: Option<&Db>, analysis_id: Uuid, stage: AnalysisStage) {
     info!("Analyse {analysis_id}: étape -> {stage}");
     let Some(db) = db else { return };
@@ -574,6 +689,7 @@ fn compute_verdict(
     claims: &[crate::llm::ExtractedClaim],
     evidences: &[Evidence],
     sources: &[SearchResult],
+    indirect_media: bool,
 ) -> (Vec<VerdictResult>, ConfidenceScore) {
     use crate::llm::EvidenceRelation;
     use proofnews_verdict::{
@@ -622,7 +738,7 @@ fn compute_verdict(
 
     let evaluated = evaluate(&AnalysisInput {
         claims: inputs,
-        indirect_media: false,
+        indirect_media,
         coverage: None,
         freshness: None,
     });
