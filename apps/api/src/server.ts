@@ -18,10 +18,8 @@ import { getSupabaseAdmin, isSupabaseConfigured } from "./lib/supabase.js";
 import adminRouter from "./routes/admin.js";
 import { shareRouter } from "./modules/share/index.js";
 
-const apiRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
-const repoRoot = resolve(apiRoot, "../..");
+const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "../../..");
 dotenv.config({ path: resolve(repoRoot, ".env") });
-dotenv.config({ path: resolve(apiRoot, ".env"), override: true });
 
 const app = express();
 app.disable("x-powered-by");
