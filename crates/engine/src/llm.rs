@@ -110,6 +110,7 @@ impl LlmClient {
         let provider: Box<dyn LlmProvider> = match config.provider.as_str() {
             "openai" => Box::new(OpenAiProvider::new(config.clone())?),
             "anthropic" => Box::new(AnthropicProvider::new(config.clone())?),
+            "groq" => Box::new(OpenAiProvider::new(config.clone())?), // Groq est compatible OpenAI
             _ => Box::new(MockProvider::new(config.clone())?),
         };
 

@@ -23,6 +23,49 @@ pub struct NormalizedContent {
     pub content_hash_bytes: Vec<u8>,
 }
 
+impl NormalizedContent {
+    /// Construit depuis le payload DB (JobPayload)
+    pub fn from_payload(payload: &crate::pipeline::JobPayload) -> Result<Self> {
+        let (text, language) = match payload.content_type.as_str() {
+            "TEXTE" => {
+                let cleaned = clean_text(payload.texte.as_deref().unwrap_or(""));
+                let lang = detect_language(&cleaned).unwrap_or_else(|| "fr".to_string());
+                (cleaned, lang)
+            }
+            "LIEN" => {
+                // Pour les liens, le texte a déjà été récupéré et stocké côté API
+                // Ici on simule - en réalité il faudrait récupérer depuis storage
+                let fetched = format!("Contenu de la page: {}", payload.url.as_deref().unwrap_or(""));
+                let lang = detect_language(&fetched).unwrap_or_else(|| "fr".to_string());
+                (fetched, lang)
+            }
+            _ => {
+                let cleaned = clean_text(payload.texte.as_deref().unwrap_or(""));
+                let lang = detect_language(&cleaned).unwrap_or_else(|| "fr".to_string());
+                (cleaned, lang)
+            }
+        };
+
+        let content_hash_bytes = compute_content_hash(&text);
+
+        Ok(Self {
+            text,
+            language,
+            metadata: {
+                let mut m = HashMap::new();
+                if let Some(url) = &payload.url {
+                    m.insert("source_url".to_string(), url.clone());
+                }
+                if let Some(ctx) = &payload.contexte {
+                    m.insert("contexte".to_string(), ctx.clone());
+                }
+                m
+            },
+            content_hash_bytes,
+        })
+    }
+}
+
 /// Type de contenu soumis
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "UPPERCASE")]
