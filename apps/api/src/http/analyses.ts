@@ -90,23 +90,29 @@ router.post("/analyses/:id/verify", withAuth, async (req: Request, res: Response
     .eq("user_id", user.id)
     .single();
   if (!analysis) return res.status(404).json({ code: "NOT_FOUND", message: "Analyse introuvable" });
-  if (!analysis.fingerprints) return res.status(409).json({ code: "NOT_ANCHORED", message: "Analyse non ancrée" });
-
-  const fp = analysis.fingerprints;
+  const fp = (analysis as { fingerprint?: unknown[]; fingerprints?: unknown }).fingerprint?.[0]
+    ?? (analysis as { fingerprints?: unknown }).fingerprints;
+  if (!fp) return res.status(409).json({ code: "NOT_ANCHORED", message: "Analyse non ancrée" });
+  const record = fp as {
+    id?: string;
+    document: unknown;
+    analysis_hash: string;
+    content_hash: string;
+  };
   const parsed = VerifySchema.safeParse(req.body);
   if (!parsed.success) return res.status(422).json({ code: "VALIDATION_ERROR", details: parsed.error.flatten() });
 
   // Recalcul local du hash canonique
-  const docCanon = canonicalize(fp.document);
-  const computedHash = analyseHash(docCanon);
+  const docCanon = canonicalize(record.document);
+  const computedHash = analyseHash(record.document);
 
   // Compare avec hash stocké
-  const localMatch = computedHash.toLowerCase() === fp.analysis_hash.toLowerCase();
-  const contentMatch = parsed.data.contentHash.toLowerCase() === fp.content_hash.toLowerCase();
+  const localMatch = computedHash.toLowerCase() === record.analysis_hash.toLowerCase();
+  const contentMatch = parsed.data.contentHash.toLowerCase() === record.content_hash.toLowerCase();
 
   // Si on a une tx confirmée, on peut aussi checker on-chain (optionnel)
   let onChainStatus = "NON_VERIFIABLE";
-  const { data: tx } = await supabase.from("chain_txs").select("tx_hash, block_number, statut").eq("fingerprint_id", fp.id).single();
+  const { data: tx } = await supabase.from("chain_txs").select("tx_hash, block_number, statut").eq("fingerprint_id", record.id).single();
   if (tx && tx.statut === "CONFIRMED") {
     // TODO: Appel RPC get_record pour vérification complète
     onChainStatus = localMatch && contentMatch ? "INTEGRE" : "ALTEREE";
@@ -116,8 +122,8 @@ router.post("/analyses/:id/verify", withAuth, async (req: Request, res: Response
 
   res.json({
     resultat: onChainStatus,
-    analysisHash: fp.analysis_hash,
-    contentHash: fp.content_hash,
+    analysisHash: record.analysis_hash,
+    contentHash: record.content_hash,
     computedAnalysisHash: computedHash,
     localMatch,
     contentMatch,
@@ -146,9 +152,9 @@ router.get("/analyses/:id/preuve", withAuth, async (req: Request, res: Response)
 // Helpers
 function buildPreuveResponse(analysis: any) {
   // Transforme les données BDD en format preuve attendu par le frontend
-  const claimsMap = new Map(analysis.claims?.map((c: any) => [c.id, c]) ?? []);
-  const sourcesMap = new Map(analysis.sources?.map((s: any) => [s.id, s]) ?? []);
-  const verdictsMap = new Map(analysis.verdicts?.map((v: any) => [v.claim_id ?? "global", v]) ?? []);
+  const claimsMap = new Map<string, any>(analysis.claims?.map((c: any) => [c.id, c]) ?? []);
+  const sourcesMap = new Map<string, any>(analysis.sources?.map((s: any) => [s.id, s]) ?? []);
+  const verdictsMap = new Map<string, any>(analysis.verdicts?.map((v: any) => [v.claim_id ?? "global", v]) ?? []);
 
   const affirmations = (analysis.claims ?? []).map((c: any) => {
     const v = verdictsMap.get(c.id) ?? { code: "V6", explication: "", limites: "" };

@@ -7,6 +7,8 @@ declare global {
     interface Request {
       requestId: string;
       supabase?: SupabaseClient;
+      adminUser?: { id: string; email: string | null };
+      verifierUser?: { id: string; email: string | null };
       user?: {
         id: string;
         email: string | null;
