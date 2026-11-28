@@ -1,40 +1,7 @@
 import { useState, type FormEvent } from "react";
-import { Link } from "react-router-dom";
-import { Button, Card, Field, PageTitle, champ } from "../components/ui";
-
-export function Connexion() {
-  const [message, setMessage] = useState<string | null>(null);
-
-  function soumettre(event: FormEvent) {
-    event.preventDefault();
-    setMessage("L'authentification n'est pas encore reliée. Aucune session n'a été ouverte.");
-  }
-
-  return (
-    <div className="mx-auto max-w-md">
-      <PageTitle kicker="Compte" titre="Connexion" />
-      <Card className="p-5">
-        <form className="space-y-4" onSubmit={soumettre}>
-          <Field id="email" label="Adresse e-mail">
-            <input id="email" type="email" required autoComplete="email" className={champ} />
-          </Field>
-          <Field id="mot-de-passe" label="Mot de passe">
-            <input id="mot-de-passe" type="password" required autoComplete="current-password" className={champ} />
-          </Field>
-          <Button type="submit">Se connecter</Button>
-          {message ? <p className="text-sm text-slate-600 dark:text-slate-300">{message}</p> : null}
-        </form>
-      </Card>
-      <p className="mt-4 text-sm text-slate-600 dark:text-slate-300">
-        Pas de compte ?{" "}
-        <Link to="/register" className="font-medium text-action">
-          Créer un compte
-        </Link>
-      </p>
-    </div>
-import { FormEvent, useState } from "react";
 import { Link, Navigate, useNavigate } from "react-router-dom";
-import { apiPost, ApiError, type LoginResponse } from "../lib/api";
+import { Button, Card, Field, PageTitle, champ } from "../components/ui";
+import { ApiError, apiPost, type LoginResponse } from "../lib/api";
 import { useAuth } from "../lib/auth";
 import { supabase } from "../lib/supabase";
 
@@ -86,43 +53,50 @@ export function Connexion() {
   }
 
   return (
-    <section>
-      <h1>Connexion</h1>
-      <form onSubmit={onSubmit}>
-        <p>
-          <label htmlFor="email">E-mail</label>
-          <br />
-          <input
-            id="email"
-            name="email"
-            type="email"
-            autoComplete="email"
-            required
-            value={email}
-            onChange={(event) => setEmail(event.target.value)}
-          />
-        </p>
-        <p>
-          <label htmlFor="password">Mot de passe</label>
-          <br />
-          <input
-            id="password"
-            name="password"
-            type="password"
-            autoComplete="current-password"
-            required
-            value={password}
-            onChange={(event) => setPassword(event.target.value)}
-          />
-        </p>
-        {error ? <p role="alert">{error}</p> : null}
-        <button type="submit" disabled={pending}>
-          {pending ? "Connexion…" : "Se connecter"}
-        </button>
-      </form>
-      <p>
-        Pas encore de compte ? <Link to="/register">Inscription</Link>
+    <div className="mx-auto max-w-md">
+      <PageTitle kicker="Compte" titre="Connexion" />
+      <Card className="p-5">
+        <form className="space-y-4" onSubmit={onSubmit}>
+          <Field id="email" label="E-mail">
+            <input
+              id="email"
+              name="email"
+              type="email"
+              autoComplete="email"
+              required
+              value={email}
+              onChange={(event) => setEmail(event.target.value)}
+              className={champ}
+            />
+          </Field>
+          <Field id="password" label="Mot de passe">
+            <input
+              id="password"
+              name="password"
+              type="password"
+              autoComplete="current-password"
+              required
+              value={password}
+              onChange={(event) => setPassword(event.target.value)}
+              className={champ}
+            />
+          </Field>
+          {error ? (
+            <p role="alert" className="text-sm text-red-700 dark:text-red-300">
+              {error}
+            </p>
+          ) : null}
+          <Button type="submit" disabled={pending}>
+            {pending ? "Connexion…" : "Se connecter"}
+          </Button>
+        </form>
+      </Card>
+      <p className="mt-4 text-sm text-slate-600 dark:text-slate-300">
+        Pas encore de compte ?{" "}
+        <Link to="/register" className="font-medium text-action">
+          Inscription
+        </Link>
       </p>
-    </section>
+    </div>
   );
 }

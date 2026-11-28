@@ -1,15 +1,13 @@
-import { Link } from "react-router-dom";
-import { Card, PageTitle } from "../components/ui";
-
-const actions = [
-  { to: "/", titre: "Nouvelle vérification", texte: "Soumettre un texte, un lien, une image ou une vidéo." },
-  { to: "/historique", titre: "Historique", texte: "Retrouver les analyses de ce compte." },
-  { to: "/login", titre: "Connexion", texte: "Le compte et les consentements passent par l'authentification." },
-];
 import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
-import { apiGet, ApiError, type MeResponse } from "../lib/api";
+import { Card, PageTitle } from "../components/ui";
+import { ApiError, apiGet, type MeResponse } from "../lib/api";
 import { useAuth } from "../lib/auth";
+
+const actions = [
+  { to: "/", titre: "Nouvelle vérification", texte: "Soumettre un texte ou un lien public." },
+  { to: "/historique", titre: "Historique", texte: "Retrouver les analyses de ce compte." },
+];
 
 export function Compte() {
   const { session, loading, configured, signOut } = useAuth();
@@ -31,9 +29,7 @@ export function Compte() {
         }
       })
       .catch((err: unknown) => {
-        if (cancelled) {
-          return;
-        }
+        if (cancelled) return;
         if (err instanceof ApiError) {
           setError(err.message);
           return;
@@ -48,43 +44,72 @@ export function Compte() {
 
   if (loading) {
     return (
-      <section>
-        <h1>Compte</h1>
-        <p>Chargement de la session…</p>
-      </section>
+      <div className="mx-auto max-w-3xl">
+        <PageTitle kicker="Compte" titre="Tableau de bord" texte="Chargement de la session…" />
+      </div>
     );
   }
 
   if (!configured) {
     return (
-      <section>
-        <h1>Compte</h1>
-        <p>Variables VITE_SUPABASE_URL et VITE_SUPABASE_ANON_KEY manquantes.</p>
-      </section>
+      <div className="mx-auto max-w-3xl">
+        <PageTitle
+          kicker="Compte"
+          titre="Tableau de bord"
+          texte="Variables VITE_SUPABASE_URL et VITE_SUPABASE_ANON_KEY manquantes."
+        />
+      </div>
     );
   }
 
   if (!session) {
     return (
-      <section>
-        <h1>Compte</h1>
-        <p>
-          Vous n’êtes pas connecté. <Link to="/login">Connexion</Link>
+      <div className="mx-auto max-w-3xl">
+        <PageTitle kicker="Compte" titre="Tableau de bord" />
+        <p className="text-sm text-slate-600 dark:text-slate-300">
+          Vous n’êtes pas connecté.{" "}
+          <Link to="/login" className="font-medium text-action">
+            Connexion
+          </Link>
         </p>
-      </section>
+      </div>
     );
   }
 
   return (
-    <div className="mx-auto max-w-3xl">
+    <div className="mx-auto max-w-3xl space-y-6">
       <PageTitle
         kicker="Compte"
         titre="Tableau de bord"
         texte="Les actions disponibles pour un compte. Les quotas et le journal restent du côté de l'administration."
       />
-      <div className="grid gap-3 sm:grid-cols-3">
+      <Card className="space-y-2 p-4 text-sm">
+        <p>
+          E-mail : <span className="font-medium">{session.user.email}</span>
+        </p>
+        {me ? (
+          <ul className="space-y-1 text-slate-600 dark:text-slate-300">
+            <li>Identifiant : {me.id}</li>
+            <li>Rôle : {me.role}</li>
+            <li>Statut : {me.statut}</li>
+          </ul>
+        ) : null}
+        {error ? (
+          <p role="alert" className="text-red-700 dark:text-red-300">
+            {error}
+          </p>
+        ) : null}
+        <button
+          type="button"
+          onClick={() => void signOut()}
+          className="text-sm font-medium text-action"
+        >
+          Se déconnecter
+        </button>
+      </Card>
+      <div className="grid gap-3 sm:grid-cols-2">
         {actions.map((action) => (
-          <Link key={action.to} to={action.to} className="block transition-transform duration-200 hover:-translate-y-0.5">
+          <Link key={action.to} to={action.to} className="block">
             <Card className="h-full p-4">
               <h2 className="font-medium">{action.titre}</h2>
               <p className="mt-2 text-sm leading-relaxed text-slate-600 dark:text-slate-300">{action.texte}</p>
@@ -93,20 +118,5 @@ export function Compte() {
         ))}
       </div>
     </div>
-    <section>
-      <h1>Compte</h1>
-      <p>E-mail : {session.user.email}</p>
-      {me ? (
-        <ul>
-          <li>Identifiant : {me.id}</li>
-          <li>Rôle : {me.role}</li>
-          <li>Statut : {me.statut}</li>
-        </ul>
-      ) : null}
-      {error ? <p role="alert">{error}</p> : null}
-      <button type="button" onClick={() => void signOut()}>
-        Se déconnecter
-      </button>
-    </section>
   );
 }

@@ -1,18 +1,25 @@
 import { useState, type ReactNode } from "react";
-import { Moon, Sun, Menu, X } from "lucide-react";
+import { Menu, Moon, Sun, X } from "lucide-react";
 import { NavLink } from "react-router-dom";
+import { useAuth } from "../lib/auth";
 import { useTheme } from "../lib/theme";
-
-const liens = [
-  { to: "/", label: "Vérifier", end: true },
-  { to: "/historique", label: "Historique", end: false },
-  { to: "/compte", label: "Compte", end: false },
-  { to: "/login", label: "Connexion", end: false },
-];
 
 export function Shell({ children }: { children: ReactNode }) {
   const { sombre, basculer } = useTheme();
+  const { user, loading, signOut } = useAuth();
   const [ouvert, setOuvert] = useState(false);
+
+  const liens = [
+    { to: "/", label: "Vérifier", end: true },
+    ...(user ? [{ to: "/historique", label: "Historique", end: false }] : []),
+    { to: "/compte", label: "Compte", end: false },
+    ...(user
+      ? []
+      : [
+          { to: "/login", label: "Connexion", end: false },
+          { to: "/register", label: "Inscription", end: false },
+        ]),
+  ];
 
   return (
     <div className="min-h-dvh bg-paper text-night dark:bg-[#0b1220] dark:text-slate-100">
@@ -25,6 +32,16 @@ export function Shell({ children }: { children: ReactNode }) {
             {liens.map((lien) => (
               <LienNav key={lien.to} {...lien} />
             ))}
+            {user ? (
+              <button
+                type="button"
+                disabled={loading}
+                onClick={() => void signOut()}
+                className="rounded-lg px-3 py-2 text-sm text-slate-600 transition-colors duration-200 hover:bg-slate-50 dark:text-slate-300 dark:hover:bg-white/5"
+              >
+                Déconnexion
+              </button>
+            ) : null}
           </nav>
           <button
             type="button"
@@ -48,6 +65,19 @@ export function Shell({ children }: { children: ReactNode }) {
             {liens.map((lien) => (
               <LienNav key={lien.to} {...lien} onNavigate={() => setOuvert(false)} />
             ))}
+            {user ? (
+              <button
+                type="button"
+                disabled={loading}
+                onClick={() => {
+                  setOuvert(false);
+                  void signOut();
+                }}
+                className="rounded-lg px-3 py-2 text-left text-sm text-slate-600 dark:text-slate-300"
+              >
+                Déconnexion
+              </button>
+            ) : null}
           </nav>
         ) : null}
       </header>
