@@ -1,3 +1,6 @@
+//! Rust. Enchaîne normalisation, extraction, recherche, règles et ancrage.
+//! Les fonctions sont vides tant que le pipeline n'est pas branché à PostgreSQL.
+//! Le verdict du module 6 s'obtient par `proofnews_verdict::evaluate`.
 //! Rust. Pipeline complet d'analyse ProofNews.
 //! Enchaîne : ingestion → extraction → recherche → confrontation → verdict → ancrage (M9)
 //! Avec journal d'audit (M10) et intégration RTK.
