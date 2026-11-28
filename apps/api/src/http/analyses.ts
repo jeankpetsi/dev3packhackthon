@@ -36,12 +36,10 @@ router.get("/analyses/:id", withAuth, async (req: Request, res: Response) => {
     .from("analyses")
     .select(`
       *,
-      claims (*),
+      claims (*, evidences (*)),
       sources (*),
-      evidences (*),
       verdicts (*),
-      fingerprints (*),
-      chain_txs (*)
+      fingerprints (*)
     `)
     .eq("id", req.params.id)
     .eq("user_id", user.id)
@@ -55,7 +53,8 @@ router.get("/analyses/:id", withAuth, async (req: Request, res: Response) => {
   if (!["VERDICT_PRODUIT", "ANCRAGE_EN_ATTENTE", "ANCREE"].includes(data.statut)) {
     return res.status(409).json({ code: "ANALYSIS_IN_PROGRESS", message: "Analyse en cours", details: { statut: data.statut, etape: data.etape } });
   }
-  // Construire la réponse preuve (format BF-014)
+  // Les preuves sont rattachées aux affirmations, pas directement à l'analyse.
+  data.evidences = (data.claims ?? []).flatMap((claim: { evidences?: unknown[] }) => claim.evidences ?? []);
   const preuve = buildPreuveResponse(data);
   res.json(preuve);
 });
