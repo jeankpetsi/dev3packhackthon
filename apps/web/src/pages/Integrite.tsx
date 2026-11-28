@@ -1,14 +1,7 @@
+import { useEffect, useState } from "react";
 import { Link, useParams } from "react-router-dom";
 import { Card, Mentions, PageTitle } from "../components/ui";
-
-const issues = [
-  { titre: "Intègre", texte: "L'empreinte recalculée correspond à celle enregistrée sur le contrat." },
-  { titre: "Altérée", texte: "L'empreinte recalculée diffère de l'enregistrement." },
-  { titre: "Non vérifiable", texte: "L'ancrage est absent, en attente, ou le réseau ne répond pas." },
-];
-// React. Page de vérification d'intégrité (BF-018).
-import { useEffect, useState } from "react";
-import { useParams, Link } from "react-router-dom";
+import { useAuth } from "../lib/auth";
 
 type IntegriteResult = {
   resultat: "INTEGRE" | "ALTEREE" | "NON_ANCREE" | "NON_VERIFIABLE";
@@ -27,15 +20,28 @@ type IntegriteState =
   | { kind: "error"; message: string }
   | { kind: "success"; data: IntegriteResult };
 
-const statusLabels: Record<IntegriteResult["resultat"], { label: string; color: string; icon: string }> = {
-  INTEGRE: { label: "Intègre", color: "#16a34a", icon: "✅" },
-  ALTEREE: { label: "Altérée", color: "#dc2626", icon: "❌" },
-  NON_ANCREE: { label: "Non ancrée", color: "#6b7280", icon: "⏳" },
-  NON_VERIFIABLE: { label: "Non vérifiable", color: "#f59e0b", icon: "❓" },
+const statusLabels: Record<IntegriteResult["resultat"], { label: string; className: string }> = {
+  INTEGRE: {
+    label: "Intègre",
+    className: "border-emerald-700/25 bg-emerald-50 text-emerald-950 dark:bg-emerald-950 dark:text-emerald-50",
+  },
+  ALTEREE: {
+    label: "Altérée",
+    className: "border-red-700/25 bg-red-50 text-red-950 dark:bg-red-950 dark:text-red-50",
+  },
+  NON_ANCREE: {
+    label: "Non ancrée",
+    className: "border-slate-400/40 bg-slate-100 text-slate-800 dark:bg-slate-800 dark:text-slate-100",
+  },
+  NON_VERIFIABLE: {
+    label: "Non vérifiable",
+    className: "border-amber-700/25 bg-amber-50 text-amber-950 dark:bg-amber-950 dark:text-amber-50",
+  },
 };
 
 export function Integrite() {
   const { id } = useParams();
+  const { session } = useAuth();
   const [state, setState] = useState<IntegriteState>({ kind: "loading" });
 
   useEffect(() => {
@@ -43,27 +49,26 @@ export function Integrite() {
       setState({ kind: "error", message: "ID d'analyse manquant" });
       return;
     }
+    if (!session) {
+      setState({ kind: "error", message: "Connectez-vous pour vérifier cette analyse." });
+      return;
+    }
     let actif = true;
 
     async function verifier() {
       try {
-        // 1. Récupérer le fichier de preuve pour avoir le contentHash attendu
-        const preuveRes = await fetch(`/api/analyses/${id}/preuve`);
+        const headers = { Authorization: `Bearer ${session!.access_token}` };
+        const preuveRes = await fetch(`/api/analyses/${id}/preuve`, { headers });
         if (!preuveRes.ok) throw new Error("Preuve non disponible");
-        const preuve = await preuveRes.json();
-
-        // Extraire le contentHash du document canonique
-        // Le contentHash est dans le document (champ contentHash ou calculable)
+        const preuve = (await preuveRes.json()) as { contentHash?: string };
         const contentHash = preuve.contentHash ?? "";
 
-        // 2. Appeler l'API de vérification
         const verifyRes = await fetch(`/api/analyses/${id}/verify`, {
           method: "POST",
-          headers: { "Content-Type": "application/json" },
+          headers: { ...headers, "Content-Type": "application/json" },
           body: JSON.stringify({ contentHash }),
         });
-        const data = await verifyRes.json();
-
+        const data = (await verifyRes.json()) as IntegriteResult & { message?: string };
         if (!actif) return;
         if (!verifyRes.ok) {
           setState({ kind: "error", message: data.message ?? "Erreur vérification" });
@@ -75,33 +80,13 @@ export function Integrite() {
       }
     }
 
-    verifier();
-    return () => { actif = false; };
-  }, [id]);
+    void verifier();
+    return () => {
+      actif = false;
+    };
+  }, [id, session]);
 
   if (!id) return <p>Analyse manquante.</p>;
-
-  if (state.kind === "loading") {
-    return (
-      <section className="integrite">
-        <h1>Vérification d'intégrité</h1>
-        <p>Vérification en cours...</p>
-      </section>
-    );
-  }
-
-  if (state.kind === "error") {
-    return (
-      <section className="integrite">
-        <h1>Vérification d'intégrité</h1>
-        <p className="erreur">Erreur : {state.message}</p>
-        <p><Link to={`/analyses/${id}`}>Retour à l'analyse</Link></p>
-      </section>
-    );
-  }
-
-  const { data } = state;
-  const status = statusLabels[data.resultat];
 
   return (
     <div className="mx-auto max-w-3xl space-y-6">
@@ -110,91 +95,59 @@ export function Integrite() {
         titre="Vérification d'intégrité"
         texte="Cette page compare l'analyse conservée avec l'empreinte ancrée. Elle ne juge pas si le verdict est vrai."
       />
-      {id ? (
-        <p className="text-sm text-slate-600 dark:text-slate-300">
-          Analyse <span className="font-medium text-night dark:text-white">{id}</span>. La lecture du contrat n'est pas
-          encore reliée : aucun statut intègre, altéré ou non vérifiable n'est affirmé.
+      {state.kind === "loading" ? <p className="text-sm">Vérification en cours…</p> : null}
+      {state.kind === "error" ? (
+        <p role="alert" className="text-sm text-red-700 dark:text-red-300">
+          {state.message}
         </p>
       ) : null}
-      <div className="grid gap-3 sm:grid-cols-3">
-        {issues.map((issue) => (
-          <Card key={issue.titre} className="p-4">
-            <h2 className="font-medium">{issue.titre}</h2>
-            <p className="mt-2 text-sm leading-relaxed text-slate-600 dark:text-slate-300">{issue.texte}</p>
-          </Card>
-        ))}
-      </div>
+      {state.kind === "success" ? <Resultat data={state.data} id={id} /> : null}
       <Mentions />
-      {id ? (
-        <Link to={`/analyses/${id}`} className="inline-block text-sm font-medium text-action">
-          Revenir au résultat
-        </Link>
-      ) : null}
+      <Link to={`/analyses/${id}`} className="inline-block text-sm font-medium text-action">
+        Revenir au résultat
+      </Link>
     </div>
-    <section className="integrite">
-      <h1>Vérification d'intégrité</h1>
+  );
+}
 
-      <div className={`statut ${data.resultat.toLowerCase()}`}>
-        <span className="icone">{status.icon}</span>
-        <span className="label" style={{ color: status.color }}>{status.label}</span>
-      </div>
-
-      <div className="details">
-        <h2>Détails techniques</h2>
-        <dl>
-          <dt>Hash d'analyse (on-chain)</dt>
-          <dd><code>{data.analysisHash}</code></dd>
-
-          <dt>Hash d'analyse (recalculé local)</dt>
-          <dd><code>{data.computedAnalysisHash}</code></dd>
-
-          <dt>Correspondance hash analyse</dt>
-          <dd>{data.localMatch ? "✅ Identique" : "❌ Différent"}</dd>
-
-          <dt>Hash de contenu (fourni)</dt>
-          <dd><code>{data.contentHash}</code></dd>
-
-          <dt>Correspondance hash contenu</dt>
-          <dd>{data.contentMatch ? "✅ Identique" : "❌ Différent"}</dd>
-
-          {data.txHash && (
-            <>
-              <dt>Transaction d'ancrage</dt>
-              <dd><code>{data.txHash}</code></dd>
-              <dt>Bloc</dt>
-              <dd>#{data.blockNumber}</dd>
-            </>
-          )}
+function Resultat({ data, id }: { data: IntegriteResult; id: string }) {
+  const status = statusLabels[data.resultat];
+  return (
+    <>
+      <p className={`inline-flex rounded-md border px-3 py-1.5 text-sm font-medium ${status.className}`}>
+        {status.label}
+      </p>
+      <Card className="space-y-3 p-4 text-sm">
+        <h2 className="font-medium">Détails techniques</h2>
+        <dl className="space-y-2">
+          <Ligne terme="Hash d'analyse (on-chain)" valeur={data.analysisHash} />
+          <Ligne terme="Hash d'analyse (recalculé local)" valeur={data.computedAnalysisHash} />
+          <Ligne terme="Correspondance hash analyse" valeur={data.localMatch ? "Identique" : "Différent"} />
+          <Ligne terme="Hash de contenu (fourni)" valeur={data.contentHash} />
+          <Ligne terme="Correspondance hash contenu" valeur={data.contentMatch ? "Identique" : "Différent"} />
+          {data.txHash ? <Ligne terme="Transaction d'ancrage" valeur={data.txHash} /> : null}
+          {data.blockNumber != null ? <Ligne terme="Bloc" valeur={`#${data.blockNumber}`} /> : null}
         </dl>
-      </div>
-
-      <div className="actions">
-        {data.explorerUrl && (
-          <a href={data.explorerUrl} target="_blank" rel="noreferrer" className="btn">
+      </Card>
+      <div className="flex flex-wrap gap-4 text-sm font-medium">
+        {data.explorerUrl ? (
+          <a href={data.explorerUrl} target="_blank" rel="noreferrer" className="text-action">
             Voir sur l'explorateur
           </a>
-        )}
-        <Link to={`/analyses/${id}/preuve`} className="btn secondaire">
+        ) : null}
+        <a href={`/api/analyses/${id}/preuve`} className="text-action">
           Télécharger le fichier de preuve
-        </Link>
-        <Link to={`/analyses/${id}`} className="btn secondaire">
-          Retour à l'analyse
-        </Link>
+        </a>
       </div>
+    </>
+  );
+}
 
-      <aside className="mentions">
-        <h3>Ce que cela signifie</h3>
-        <ul>
-          <li><strong>Intègre :</strong> L'analyse est ancrée sur la blockchain et son contenu n'a pas été modifié depuis.</li>
-          <li><strong>Altérée :</strong> L'analyse est ancrée mais le hash de contenu ne correspond pas. L'analyse a pu être modifiée après ancrage.</li>
-          <li><strong>Non ancrée :</strong> L'analyse n'a pas encore été ancrée sur la blockchain (ancrage en attente ou échoué).</li>
-          <li><strong>Non vérifiable :</strong> Impossible de contacter la blockchain pour vérifier (RPC indisponible).</li>
-        </ul>
-        <p className="avertissement">
-          ⚠️ L'intégrité blockchain garantit que l'analyse n'a pas été altérée <strong>après</strong> son ancrage.
-          Elle ne garantit <strong>pas</strong> la véracité du verdict ni la qualité des sources.
-        </p>
-      </aside>
-    </section>
+function Ligne({ terme, valeur }: { terme: string; valeur: string }) {
+  return (
+    <div>
+      <dt className="text-slate-500 dark:text-slate-400">{terme}</dt>
+      <dd className="break-all font-mono text-xs">{valeur}</dd>
+    </div>
   );
 }
