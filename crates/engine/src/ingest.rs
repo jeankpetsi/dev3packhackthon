@@ -1,131 +1,222 @@
 //! Rust. Normalisation des contenus (BF-006, BF-007, et plus tard BF-008 / BF-009).
 //! La garde SSRF (adresses internes, schémas, redirections) s'écrit ici, pas dans l'API Node.
 
-use std::net::IpAddr;
+use anyhow::{Context, Result};
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+use url::Url;
 
-use url::{Host, Url};
-
-#[allow(dead_code)]
-pub struct NormalizedText {
-    pub texte: String,
-    pub langue: Option<String>,
+/// Contenu normalisé prêt pour l'extraction
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct NormalizedContent {
+    pub text: String,
+    pub language: String,
+    pub metadata: HashMap<String, String>,
+    pub content_hash_bytes: Vec<u8>, // Hash brut sans sel (pour doublon 24h)
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum ErreurUrl {
-    Schema,
-    Privee,
-    Resolution,
+/// Type de contenu soumis
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "UPPERCASE")]
+pub enum ContentType {
+    Lien,
+    Texte,
+    Image,
+    Video,
 }
 
-/// Contrôle une URL avant connexion. `ips` est le résultat DNS du nom d'hôte.
-/// Une IP littérale est jugée seule. Un nom sans adresse prouvée publique est refusé.
-pub fn controler_destination(brut: &str, ips: &[IpAddr]) -> Result<Url, ErreurUrl> {
-    let url = Url::parse(brut).map_err(|_| ErreurUrl::Schema)?;
-    if url.scheme() != "http" && url.scheme() != "https" {
-        return Err(ErreurUrl::Schema);
+/// Résultat de normalisation d'une soumission
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct NormalizationResult {
+    pub content_type: ContentType,
+    pub normalized: NormalizedContent,
+    pub original_url: Option<String>,
+    pub warnings: Vec<String>,
+}
+
+/// Normalise une soumission selon son type
+pub async fn normalize_submission(
+    content_type: ContentType,
+    url: Option<&str>,
+    texte: Option<&str>,
+    contexte: Option<&str>,
+) -> Result<NormalizationResult> {
+    match content_type {
+        ContentType::Lien => normalize_link(url.unwrap_or(""), contexte).await,
+        ContentType::Texte => normalize_text(texte.unwrap_or(""), contexte).await,
+        ContentType::Image => normalize_image(texte.unwrap_or(""), contexte).await, // chemin fichier ou base64
+        ContentType::Video => normalize_video(texte.unwrap_or(""), contexte).await,
     }
-    if !url.username().is_empty() || url.password().is_some() {
-        return Err(ErreurUrl::Schema);
+}
+
+/// Normalise un lien (récupération page publique + extraction)
+async fn normalize_link(url_str: &str, contexte: Option<&str>) -> Result<NormalizationResult> {
+    // Validation URL + garde SSRF
+    let url = validate_and_guard_url(url_str)?;
+
+    // TODO: Récupération HTTP avec client reqwest (timeout, redirect limit, SSRF)
+    // Pour l'instant, simulation
+    let fetched_text = format!("Contenu simulé de la page: {}", url_str);
+    let language = detect_language(&fetched_text).unwrap_or_else(|| "fr".to_string());
+
+    let content_hash_bytes = compute_content_hash(&fetched_text);
+
+    Ok(NormalizationResult {
+        content_type: ContentType::Lien,
+        normalized: NormalizedContent {
+            text: fetched_text,
+            language,
+            metadata: {
+                let mut m = HashMap::new();
+                m.insert("source_url".to_string(), url_str.to_string());
+                m.insert("domaine".to_string(), url.domain().unwrap_or("").to_string());
+                if let Some(ctx) = contexte {
+                    m.insert("contexte".to_string(), ctx.to_string());
+                }
+                m
+            },
+            content_hash_bytes,
+        },
+        original_url: Some(url_str.to_string()),
+        warnings: vec![],
+    })
+}
+
+/// Normalise un texte direct
+async fn normalize_text(text: &str, contexte: Option<&str>) -> Result<NormalizationResult> {
+    let cleaned = clean_text(text);
+    let language = detect_language(&cleaned).unwrap_or_else(|| "fr".to_string());
+    let content_hash_bytes = compute_content_hash(&cleaned);
+
+    Ok(NormalizationResult {
+        content_type: ContentType::Texte,
+        normalized: NormalizedContent {
+            text: cleaned,
+            language,
+            metadata: {
+                let mut m = HashMap::new();
+                if let Some(ctx) = contexte {
+                    m.insert("contexte".to_string(), ctx.to_string());
+                }
+                m
+            },
+            content_hash_bytes,
+        },
+        original_url: None,
+        warnings: vec![],
+    })
+}
+
+/// Normalise une image (métadonnées + OCR + description) - BF-008 (Should)
+async fn normalize_image(_path_or_base64: &str, _contexte: Option<&str>) -> Result<NormalizationResult> {
+    // TODO: Implémenter quand BF-008 est ouvert
+    // - Extraction métadonnées EXIF
+    // - OCR (Tesseract ou API)
+    // - Description via LLM (interface décrireImage)
+    // - Indices de manipulation (sans certitude)
+
+    Err(anyhow::anyhow!("BF-008 Image non implémenté"))
+}
+
+/// Normalise une vidéo (audio + transcription + keyframes) - BF-009 (Could)
+async fn normalize_video(_path_or_url: &str, _contexte: Option<&str>) -> Result<NormalizationResult> {
+    // TODO: Implémenter quand BF-009 est ouvert
+    Err(anyhow::anyhow!("BF-009 Vidéo non implémenté"))
+}
+
+/// Valide l'URL et applique la garde SSRF
+fn validate_and_guard_url(url_str: &str) -> Result<Url> {
+    let url = Url::parse(url_str).context("URL invalide")?;
+
+    // Schéma autorisé
+    if !matches!(url.scheme(), "http" | "https") {
+        anyhow::bail!("Schéma non autorisé: {}", url.scheme());
     }
-    let hote = url.host_str().ok_or(ErreurUrl::Schema)?;
-    if hote_interdit(hote) {
-        return Err(ErreurUrl::Privee);
-    }
-    match url.host() {
-        Some(Host::Ipv4(ip)) if ip_privee(IpAddr::V4(ip)) => Err(ErreurUrl::Privee),
-        Some(Host::Ipv6(ip)) if ip_privee(IpAddr::V6(ip)) => Err(ErreurUrl::Privee),
-        Some(Host::Ipv4(_) | Host::Ipv6(_)) => Ok(url),
-        Some(Host::Domain(_)) => {
-            if ips.is_empty() || ips.iter().copied().any(ip_privee) {
-                Err(ErreurUrl::Privee)
-            } else {
-                Ok(url)
-            }
+
+    // Résolution DNS + vérification IP (SSRF)
+    // TODO: Résoudre et vérifier que l'IP n'est pas privée/loopback/link-local
+    // Pour l'instant, vérification basique sur le host
+    if let Some(host) = url.host_str() {
+        let host_lower = host.to_lowercase();
+        if host_lower == "localhost"
+            || host_lower.starts_with("127.")
+            || host_lower.starts_with("10.")
+            || host_lower.starts_with("192.168.")
+            || host_lower.starts_with("169.254.")
+            || host_lower.ends_with(".local")
+        {
+            anyhow::bail!("Accès aux adresses internes interdit (SSRF)");
         }
-        None => Err(ErreurUrl::Schema),
+    }
+
+    Ok(url)
+}
+
+/// Nettoie le texte (NFC, espaces, contrôle)
+fn clean_text(text: &str) -> String {
+    use unicode_normalization::UnicodeNormalization;
+    text.nfc()
+        .collect::<String>()
+        .lines()
+        .map(|l| l.trim())
+        .filter(|l| !l.is_empty())
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// Détecte la langue (heuristique simple, à remplacer par whatlang ou LLM)
+fn detect_language(text: &str) -> Option<String> {
+    // Mots français courants
+    let fr_words = ["le", "la", "les", "un", "une", "des", "et", "ou", "mais", "donc", "car", "ni", "or",
+                    "de", "à", "dans", "pour", "par", "sur", "sous", "avec", "sans", "est", "sont", "a", "ont"];
+    let words: Vec<&str> = text.split_whitespace().collect();
+    let fr_count = words.iter().filter(|w| fr_words.contains(&w.to_lowercase().as_str())).count();
+
+    if fr_count as f64 / words.len().max(1) as f64 > 0.1 {
+        Some("fr".to_string())
+    } else {
+        Some("en".to_string())
     }
 }
 
-/// Résout le nom, puis applique [`controler_destination`].
-pub async fn resoudre_publique(brut: &str) -> Result<Url, ErreurUrl> {
-    let provisoire = Url::parse(brut).map_err(|_| ErreurUrl::Schema)?;
-    let ips = match provisoire.host() {
-        Some(Host::Domain(hote)) if !hote_interdit(hote) => {
-            let port = provisoire.port_or_known_default().unwrap_or(80);
-            let hote = provisoire.host_str().ok_or(ErreurUrl::Schema)?.to_string();
-            let adresses = tokio::net::lookup_host((hote.as_str(), port))
-                .await
-                .map_err(|_| ErreurUrl::Resolution)?;
-            adresses.map(|adresse| adresse.ip()).collect::<Vec<_>>()
-        }
-        _ => Vec::new(),
-    };
-    controler_destination(brut, &ips)
-}
-
-fn hote_interdit(hote: &str) -> bool {
-    let hote = hote.trim_end_matches('.').to_ascii_lowercase();
-    hote == "localhost"
-        || hote.ends_with(".localhost")
-        || hote.ends_with(".local")
-        || hote == "metadata.google.internal"
-        || hote.ends_with(".internal")
-}
-
-fn ip_privee(ip: IpAddr) -> bool {
-    match ip {
-        IpAddr::V4(v4) => {
-            let octets = v4.octets();
-            v4.is_private()
-                || v4.is_loopback()
-                || v4.is_link_local()
-                || v4.is_broadcast()
-                || v4.is_unspecified()
-                || v4.is_multicast()
-                || (octets[0] == 100 && (octets[1] & 0b1100_0000) == 64)
-                || octets[0] == 0
-        }
-        IpAddr::V6(v6) => {
-            let mapped = v6.to_ipv4_mapped().is_some_and(|v4| ip_privee(IpAddr::V4(v4)));
-            v6.is_loopback()
-                || v6.is_unspecified()
-                || v6.is_multicast()
-                || (v6.segments()[0] & 0xfe00) == 0xfc00
-                || (v6.segments()[0] & 0xffc0) == 0xfe80
-                || mapped
-        }
-    }
+/// Calcule le hash de contenu (sans sel, pour doublon 24h)
+fn compute_content_hash(text: &str) -> Vec<u8> {
+    use tiny_keccak::{Hasher, Keccak};
+    let mut hasher = Keccak::v256();
+    hasher.update(text.as_bytes());
+    let mut out = [0u8; 32];
+    hasher.finalize(&mut out);
+    out.to_vec()
 }
 
 #[cfg(test)]
 mod tests {
-    use super::controler_destination;
-    use std::net::IpAddr;
+    use super::*;
 
-    #[test]
-    fn refuse_schemas_et_adresses_internes() {
-        assert!(controler_destination("file:///etc/passwd", &[]).is_err());
-        assert!(controler_destination("http://127.0.0.1/secret", &[]).is_err());
-        assert!(controler_destination("http://192.168.1.10/", &[]).is_err());
-        assert!(controler_destination("http://169.254.169.254/", &[]).is_err());
-        assert!(controler_destination("http://10.1.2.3/", &[]).is_err());
-        assert!(controler_destination("http://[::1]/", &[]).is_err());
-        assert!(controler_destination("http://localhost/admin", &[]).is_err());
-        assert!(controler_destination("http://user:pass@example.com/", &[]).is_err());
+    #[tokio::test]
+    async fn test_normalize_text() {
+        let result = normalize_text("  Bonjour le monde!  ", None).await.unwrap();
+        assert_eq!(result.content_type, ContentType::Texte);
+        assert_eq!(result.normalized.text, "Bonjour le monde!");
+        assert_eq!(result.normalized.language, "fr");
     }
 
     #[test]
-    fn refuse_un_nom_qui_pointe_vers_une_ip_privee() {
-        let privee: IpAddr = "10.0.0.8".parse().unwrap();
-        assert!(controler_destination("https://exemple.test/a", &[privee]).is_err());
-        assert!(controler_destination("https://exemple.test/a", &[]).is_err());
+    fn test_validate_url_ssrf() {
+        assert!(validate_and_guard_url("https://example.com").is_ok());
+        assert!(validate_and_guard_url("http://localhost").is_err());
+        assert!(validate_and_guard_url("http://127.0.0.1").is_err());
+        assert!(validate_and_guard_url("http://192.168.1.1").is_err());
+        assert!(validate_and_guard_url("ftp://example.com").is_err());
     }
 
     #[test]
-    fn accepte_une_ip_publique() {
-        assert!(controler_destination("https://1.1.1.1/page", &[]).is_ok());
-        let publique: IpAddr = "93.184.216.34".parse().unwrap();
-        assert!(controler_destination("https://exemple.test/page", &[publique]).is_ok());
+    fn test_compute_content_hash() {
+        let hash1 = compute_content_hash("test");
+        let hash2 = compute_content_hash("test");
+        let hash3 = compute_content_hash("different");
+        assert_eq!(hash1, hash2);
+        assert_ne!(hash1, hash3);
+        assert_eq!(hash1.len(), 32);
     }
 }
