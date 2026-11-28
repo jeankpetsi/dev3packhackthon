@@ -8,15 +8,58 @@
 //! V5, V4, V3, V6, V2, V1. Une affirmation centrale V1/V2 et une autre V4/V5
 //! divergent fortement : le verdict global devient V6.
 
+use serde::{Deserialize, Serialize};
+use uuid::Uuid;
+
 /// Codes V1 à V6. Le libellé affiché reste du côté de l'interface.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "UPPERCASE")]
 pub enum VerdictCode {
-    V1,
-    V2,
-    V3,
-    V4,
-    V5,
-    V6,
+    V1, // Soutenu
+    V2, // Soutenu avec réserves
+    V3, // Nuancé
+    V4, // Contredit
+    V5, // Contredit fermement
+    V6, // Non vérifiable / insuffisant
+}
+
+impl std::fmt::Display for VerdictCode {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let s = match self {
+            VerdictCode::V1 => "V1",
+            VerdictCode::V2 => "V2",
+            VerdictCode::V3 => "V3",
+            VerdictCode::V4 => "V4",
+            VerdictCode::V5 => "V5",
+            VerdictCode::V6 => "V6",
+        };
+        write!(f, "{s}")
+    }
+}
+
+impl VerdictCode {
+    /// Libellé court pour l'interface. La couleur ne porte jamais le sens seule.
+    pub fn label(&self) -> &'static str {
+        match self {
+            VerdictCode::V1 => "Soutenu",
+            VerdictCode::V2 => "Soutenu avec réserves",
+            VerdictCode::V3 => "Nuancé",
+            VerdictCode::V4 => "Contredit",
+            VerdictCode::V5 => "Contredit fermement",
+            VerdictCode::V6 => "Non vérifiable",
+        }
+    }
+
+    pub fn color_hint(&self) -> &'static str {
+        match self {
+            VerdictCode::V1 => "#16a34a",
+            VerdictCode::V2 => "#84cc16",
+            VerdictCode::V3 => "#eab308",
+            VerdictCode::V4 => "#f97316",
+            VerdictCode::V5 => "#dc2626",
+            VerdictCode::V6 => "#6b7280",
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -27,7 +70,8 @@ pub enum Reliability {
     N4,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum Relation {
     Soutient,
     Contredit,
@@ -38,6 +82,8 @@ pub enum Relation {
     SansRapport,
     NonEvaluee,
 }
+
+pub type EvidenceRelation = Relation;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ConfidenceLabel {
@@ -476,6 +522,52 @@ fn merged_groups(analysis: &AnalysisInput, scope_ids: &[&str]) -> Vec<Group> {
     groups
 }
 
+/// Score de confiance exposé au moteur. Le calcul détaillé reste `evaluate`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ConfidenceScore {
+    pub value: u8,
+    pub label: String,
+}
+
+impl ConfidenceScore {
+    pub fn new(value: u8) -> Self {
+        let value = value.min(100);
+        let label = match value {
+            0..=39 => "Faible",
+            40..=69 => "Moyen",
+            _ => "Élevé",
+        };
+        Self { value, label: label.to_string() }
+    }
+}
+
+/// Verdict par affirmation (`claim_id` renseigné) ou verdict global (`claim_id` vide).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct VerdictResult {
+    pub claim_id: Option<Uuid>,
+    pub code: VerdictCode,
+    pub explication: String,
+    pub limites: Vec<String>,
+}
+
+/// Agrège des verdicts déjà tranchés. Même règle que `evaluate` : le plus défavorable,
+/// et V6 si un V1/V2 coexiste avec un V4/V5.
+pub fn compute_global_verdict(claim_verdicts: &[VerdictCode]) -> VerdictCode {
+    if claim_verdicts.is_empty() {
+        return VerdictCode::V6;
+    }
+    let support_side = claim_verdicts.iter().any(|code| matches!(code, VerdictCode::V1 | VerdictCode::V2));
+    let contradict_side = claim_verdicts.iter().any(|code| matches!(code, VerdictCode::V4 | VerdictCode::V5));
+    if support_side && contradict_side {
+        return VerdictCode::V6;
+    }
+    claim_verdicts
+        .iter()
+        .copied()
+        .max_by_key(|code| unfavorability(*code))
+        .unwrap_or(VerdictCode::V6)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -735,5 +827,17 @@ mod tests {
         let with_media = evaluate(&media);
         assert_eq!(with_media.global, VerdictCode::V1);
         assert_eq!(with_media.confidence.raw_score, base.saturating_sub(10));
+    }
+
+    #[test]
+    fn agregat_public_aligne_sur_les_regles() {
+        assert_eq!(compute_global_verdict(&[VerdictCode::V1, VerdictCode::V1]), VerdictCode::V1);
+        assert_eq!(compute_global_verdict(&[VerdictCode::V5, VerdictCode::V5]), VerdictCode::V5);
+        assert_eq!(compute_global_verdict(&[VerdictCode::V1, VerdictCode::V2]), VerdictCode::V2);
+        assert_eq!(compute_global_verdict(&[VerdictCode::V4, VerdictCode::V3]), VerdictCode::V4);
+        assert_eq!(compute_global_verdict(&[VerdictCode::V1, VerdictCode::V5]), VerdictCode::V6);
+        let score = ConfidenceScore::new(150);
+        assert_eq!(score.value, 100);
+        assert_eq!(score.label, "Élevé");
     }
 }

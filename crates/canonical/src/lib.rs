@@ -4,14 +4,18 @@
 
 use tiny_keccak::{Hasher, Keccak};
 
-/// Empreinte `0x` + hex de keccak256 sur les octets UTF-8 du JSON canonique.
-pub fn analysis_hash(value: &serde_json::Value) -> String {
-    let bytes = canonicalize(value).into_bytes();
+/// Empreinte `0x` + hex de keccak256. Sert au document canonique et au texte des sources.
+pub fn keccak256_hex(bytes: &[u8]) -> String {
     let mut hasher = Keccak::v256();
-    hasher.update(&bytes);
+    hasher.update(bytes);
     let mut out = [0u8; 32];
     hasher.finalize(&mut out);
     format!("0x{}", hex_encode(&out))
+}
+
+/// Empreinte du JSON canonique (clés triées, UTF-8).
+pub fn analysis_hash(value: &serde_json::Value) -> String {
+    keccak256_hex(canonicalize(value).as_bytes())
 }
 
 pub fn canonicalize(value: &serde_json::Value) -> String {
@@ -35,6 +39,19 @@ fn sort_value(value: &serde_json::Value) -> serde_json::Value {
             serde_json::Value::Array(items.iter().map(sort_value).collect())
         }
         other => other.clone(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::keccak256_hex;
+
+    #[test]
+    fn keccak_chaine_vide() {
+        assert_eq!(
+            keccak256_hex(b""),
+            "0xc5d2460186f7233c927e7db2dcc703c0e500b653ca82273b7bfad8045d85a470"
+        );
     }
 }
 

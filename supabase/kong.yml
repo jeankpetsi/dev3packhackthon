@@ -1,0 +1,344 @@
+_format_version: "3.0"
+
+services:
+  # GoTrue Auth API
+  - name: auth
+    url: http://gotrue:9999
+    routes:
+      - name: auth-routes
+        paths:
+          - /auth
+        strip_path: false
+    plugins:
+      - name: cors
+        config:
+          origins:
+            - "*"
+          methods:
+            - GET
+            - POST
+            - PUT
+            - PATCH
+            - DELETE
+            - OPTIONS
+          headers:
+            - Accept
+            - Authorization
+            - Content-Type
+            - X-Client-Info
+            - apikey
+          exposed_headers:
+            - Content-Range
+            - X-Content-Range
+          credentials: true
+          max_age: 3600
+          preflight_continue: false
+
+  # Storage API
+  - name: storage
+    url: http://storage:5000
+    routes:
+      - name: storage-routes
+        paths:
+          - /storage
+        strip_path: false
+    plugins:
+      - name: cors
+        config:
+          origins:
+            - "*"
+          methods:
+            - GET
+            - POST
+            - PUT
+            - PATCH
+            - DELETE
+            - OPTIONS
+          headers:
+            - Accept
+            - Authorization
+            - Content-Type
+            - X-Client-Info
+            - apikey
+          exposed_headers:
+            - Content-Range
+            - X-Content-Range
+          credentials: true
+          max_age: 3600
+          preflight_continue: false
+
+  # REST API (PostgREST) - Direct database access
+  - name: rest
+    url: http://postgres:5432
+    routes:
+      - name: rest-routes
+        paths:
+          - /rest
+        strip_path: false
+    plugins:
+      - name: cors
+        config:
+          origins:
+            - "*"
+          methods:
+            - GET
+            - POST
+            - PUT
+            - PATCH
+            - DELETE
+            - OPTIONS
+          headers:
+            - Accept
+            - Authorization
+            - Content-Type
+            - X-Client-Info
+            - apikey
+            - Prefer
+            - Range
+            - If-Match
+            - If-None-Match
+          exposed_headers:
+            - Content-Range
+            - X-Content-Range
+            - Content-Location
+            - Location
+            - Preference-Applied
+          credentials: true
+          max_age: 3600
+          preflight_continue: false
+
+  # Realtime (WebSocket)
+  - name: realtime
+    url: http://realtime:4000
+    routes:
+      - name: realtime-routes
+        paths:
+          - /realtime
+        strip_path: false
+    plugins:
+      - name: cors
+        config:
+          origins:
+            - "*"
+          methods:
+            - GET
+            - POST
+            - PUT
+            - PATCH
+            - DELETE
+            - OPTIONS
+          headers:
+            - Accept
+            - Authorization
+            - Content-Type
+            - X-Client-Info
+            - apikey
+            - Sec-WebSocket-Protocol
+          exposed_headers:
+            - Content-Range
+            - X-Content-Range
+          credentials: true
+          max_age: 3600
+          preflight_continue: false
+
+  # Edge Functions
+  - name: functions
+    url: http://functions:8000
+    routes:
+      - name: functions-routes
+        paths:
+          - /functions
+        strip_path: false
+    plugins:
+      - name: cors
+        config:
+          origins:
+            - "*"
+          methods:
+            - GET
+            - POST
+            - PUT
+            - PATCH
+            - DELETE
+            - OPTIONS
+          headers:
+            - Accept
+            - Authorization
+            - Content-Type
+            - X-Client-Info
+            - apikey
+          exposed_headers:
+            - Content-Range
+            - X-Content-Range
+          credentials: true
+          max_age: 3600
+          preflight_continue: false
+
+  # ProofNews API (custom backend)
+  - name: api
+    url: http://api:4000
+    routes:
+      - name: api-routes
+        paths:
+          - /api
+        strip_path: false
+    plugins:
+      - name: cors
+        config:
+          origins:
+            - "*"
+          methods:
+            - GET
+            - POST
+            - PUT
+            - PATCH
+            - DELETE
+            - OPTIONS
+          headers:
+            - Accept
+            - Authorization
+            - Content-Type
+            - X-Client-Info
+            - apikey
+          exposed_headers:
+            - Content-Range
+            - X-Content-Range
+          credentials: true
+          max_age: 3600
+          preflight_continue: false
+
+consumers:
+  - username: anon
+    custom_id: anon
+    keyauth_credentials:
+      - key: eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZS1kZW1vIiwicm9sZSI6ImFub24iLCJleHAiOjE5ODM4MTI5OTZ9.CRXP1A7WOeoJeXxjNni43kdQwgnWNReilDMblYTn_I0
+    acls:
+      - group: anon
+
+  - username: service_role
+    custom_id: service_role
+    keyauth_credentials:
+      - key: eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZS1kZW1vIiwicm9sZSI6InNlcnZpY2Vfcm9sZSIsImV4cCI6MTk4MzgxMjk5Nn0.EGIM96RAZx35lJzdJsyH-qQwv8Hdp7fsn3W0YpN81IU
+    acls:
+      - group: service_role
+
+plugins:
+  - name: key-auth
+    route: auth-routes
+    config:
+      key_names:
+        - apikey
+      hide_credentials: false
+      anonymous: anon
+    protocols:
+      - http
+      - https
+
+  - name: key-auth
+    route: storage-routes
+    config:
+      key_names:
+        - apikey
+      hide_credentials: false
+      anonymous: anon
+    protocols:
+      - http
+      - https
+
+  - name: key-auth
+    route: rest-routes
+    config:
+      key_names:
+        - apikey
+      hide_credentials: false
+      anonymous: anon
+    protocols:
+      - http
+      - https
+
+  - name: key-auth
+    route: realtime-routes
+    config:
+      key_names:
+        - apikey
+      hide_credentials: false
+      anonymous: anon
+    protocols:
+      - http
+      - https
+
+  - name: key-auth
+    route: functions-routes
+    config:
+      key_names:
+        - apikey
+      hide_credentials: false
+      anonymous: anon
+    protocols:
+      - http
+      - https
+
+  - name: key-auth
+    route: api-routes
+    config:
+      key_names:
+        - apikey
+      hide_credentials: false
+      anonymous: anon
+    protocols:
+      - http
+      - https
+
+  - name: acl
+    route: auth-routes
+    config:
+      allow:
+        - anon
+        - authenticated
+        - service_role
+      hide_groups_header: false
+
+  - name: acl
+    route: storage-routes
+    config:
+      allow:
+        - anon
+        - authenticated
+        - service_role
+      hide_groups_header: false
+
+  - name: acl
+    route: rest-routes
+    config:
+      allow:
+        - anon
+        - authenticated
+        - service_role
+      hide_groups_header: false
+
+  - name: acl
+    route: realtime-routes
+    config:
+      allow:
+        - anon
+        - authenticated
+        - service_role
+      hide_groups_header: false
+
+  - name: acl
+    route: functions-routes
+    config:
+      allow:
+        - anon
+        - authenticated
+        - service_role
+      hide_groups_header: false
+
+  - name: acl
+    route: api-routes
+    config:
+      allow:
+        - anon
+        - authenticated
+        - service_role
+      hide_groups_header: false

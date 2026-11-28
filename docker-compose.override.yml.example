@@ -1,0 +1,41 @@
+# docker-compose.override.yml
+# Copy this file to docker-compose.override.yml to customize your local setup
+# This file is gitignored and will be automatically merged with docker-compose.yml
+
+# version: "3.9"
+#
+# services:
+#   # Override API to use a different Node version or add debug port
+#   api:
+#     build:
+#       dockerfile: Dockerfile.dev
+#     ports:
+#       - "4000:4000"
+#       - "9229:9229"  # Node.js inspector port
+#     environment:
+#       - NODE_OPTIONS=--inspect=0.0.0.0:9229
+#
+#   # Override web to use a different port
+#   web:
+#     ports:
+#       - "3000:5173"
+#
+#   # Add a database GUI (Adminer)
+#   adminer:
+#     image: adminer:4.8.1
+#     ports:
+#       - "8080:8080"
+#     depends_on:
+#       - postgres
+#
+#   # Add Redis for caching (if needed later)
+#   redis:
+#     image: redis:7-alpine
+#     ports:
+#       - "6379:6379"
+#     volumes:
+#       - redis_data:/data
+#
+# volumes:
+#   redis_data:
+#     driver: local
