@@ -1,3 +1,5 @@
+import { apiUrl } from "./api";
+
 export type CodeVerdict = "V1" | "V2" | "V3" | "V4" | "V5" | "V6";
 export type Relation =
   | "SOUTIENT"
@@ -44,6 +46,11 @@ export type Preuve = {
   confiance: { score: number | null; libelle: LibelleConfiance };
   manques: string[];
   affirmations: AffirmationPreuve[];
+  langue?: string | null;
+  signauxAlerte?: string[];
+  domaineSource?: string | null;
+  niveauDomaine?: Niveau | null;
+  texteTronque?: boolean;
 };
 
 export type Etape =
@@ -111,7 +118,7 @@ export async function chargerAnalyse(id: string, accessToken?: string): Promise<
   if (accessToken) {
     headers.Authorization = `Bearer ${accessToken}`;
   }
-  const reponse = await fetch(`/api/analyses/${id}`, { headers });
+  const reponse = await fetch(apiUrl(`/api/analyses/${id}`), { headers });
   const corps: unknown = await reponse.json().catch(() => null);
   if (reponse.status === 404) return { kind: "introuvable" };
   if (reponse.status === 409 && estObjet(corps)) {

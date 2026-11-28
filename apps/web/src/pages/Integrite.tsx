@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { Link, useParams } from "react-router-dom";
 import { Card, Mentions, PageTitle } from "../components/ui";
+import { apiUrl } from "../lib/api";
 import { useAuth } from "../lib/auth";
 
 type IntegriteResult = {
@@ -58,12 +59,12 @@ export function Integrite() {
     async function verifier() {
       try {
         const headers = { Authorization: `Bearer ${session!.access_token}` };
-        const preuveRes = await fetch(`/api/analyses/${id}/preuve`, { headers });
+        const preuveRes = await fetch(apiUrl(`/api/analyses/${id}/preuve`), { headers });
         if (!preuveRes.ok) throw new Error("Preuve non disponible");
         const preuve = (await preuveRes.json()) as { contentHash?: string };
         const contentHash = preuve.contentHash ?? "";
 
-        const verifyRes = await fetch(`/api/analyses/${id}/verify`, {
+        const verifyRes = await fetch(apiUrl(`/api/analyses/${id}/verify`), {
           method: "POST",
           headers: { ...headers, "Content-Type": "application/json" },
           body: JSON.stringify({ contentHash }),

@@ -10,6 +10,14 @@ export function contentHashSalted(sel: Uint8Array, normalized: string): string {
   return keccak256(concat([sel, toUtf8Bytes(normalized)]));
 }
 
+export function contentHashBrutBytes(octets: Uint8Array): string {
+  return keccak256(octets);
+}
+
+export function contentHashSaltedBytes(sel: Uint8Array, octets: Uint8Array): string {
+  return keccak256(concat([sel, octets]));
+}
+
 export function newSalt(): Uint8Array {
   return randomBytes(16);
 }

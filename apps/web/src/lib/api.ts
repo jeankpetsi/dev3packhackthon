@@ -1,5 +1,9 @@
 const API_BASE = import.meta.env.VITE_API_URL ?? "";
 
+export function apiUrl(path: string): string {
+  return `${API_BASE}${path}`;
+}
+
 export type ApiErrorBody = {
   code: string;
   message: string;
@@ -25,6 +29,7 @@ export type MeResponse = {
   email: string | null;
   role: "USER" | "VERIFIER" | "ADMIN";
   statut: "ACTIF" | "SUSPENDU";
+  quotaJour?: number;
 };
 
 export type LoginResponse = {
@@ -96,4 +101,33 @@ export async function apiPost<T>(
     body: JSON.stringify(body),
   });
   return parseResponse<T>(response);
+}
+
+export async function apiPostForm<T>(path: string, body: FormData, accessToken: string): Promise<T> {
+  const response = await fetch(`${API_BASE}${path}`, {
+    method: "POST",
+    headers: {
+      Accept: "application/json",
+      Authorization: `Bearer ${accessToken}`,
+    },
+    body,
+  });
+  return parseResponse<T>(response);
+}
+
+export async function apiDelete(path: string, accessToken: string, body?: unknown): Promise<void> {
+  const headers: Record<string, string> = {
+    Accept: "application/json",
+    Authorization: `Bearer ${accessToken}`,
+  };
+  if (body !== undefined) {
+    headers["Content-Type"] = "application/json";
+  }
+  const response = await fetch(`${API_BASE}${path}`, {
+    method: "DELETE",
+    headers,
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  if (response.status === 204) return;
+  await parseResponse(response);
 }
