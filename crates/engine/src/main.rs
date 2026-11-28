@@ -17,6 +17,7 @@ use clap::{Parser, Subcommand};
 use dotenvy::dotenv;
 use tracing::info;
 use tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt};
+use std::path::Path;
 
 #[derive(Parser)]
 #[command(name = "proofnews-engine")]
@@ -60,7 +61,14 @@ async fn main() -> Result<()> {
         .with(tracing_subscriber::fmt::layer().with_target(false))
         .init();
 
-    dotenv().ok();
+    // Charger .env.engine depuis le dossier crates/engine
+    let env_path = Path::new(env!("CARGO_MANIFEST_DIR")).join(".env.engine");
+    if env_path.exists() {
+        dotenvy::from_path(&env_path).ok();
+        info!("Configuration chargée depuis: {}", env_path.display());
+    } else {
+        dotenv().ok(); // Fallback sur .env standard
+    }
 
     let cli = Cli::parse();
 
