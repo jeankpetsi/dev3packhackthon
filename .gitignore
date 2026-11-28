@@ -5,6 +5,7 @@ build/
 .env
 .env.local
 .env.*.local
+crates/engine/.env.engine
 coverage/
 contracts/cache/
 contracts/artifacts/

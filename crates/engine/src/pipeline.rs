@@ -16,6 +16,7 @@ use crate::search::{search_claims, SearchClient, SearchConfig, SearchResult, Sou
 use proofnews_verdict::{ConfidenceScore, VerdictCode, VerdictResult};
 use anyhow::{Context, Result};
 use chrono::{DateTime, Utc};
+use hex;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -143,7 +144,7 @@ pub struct SourceResult {
     pub consultee_le: DateTime<Utc>,
 }
 
-/// Exécute le pipeline principal avec pool de workers
+/// Exécute le pipeline principal : claim Supabase, puis analyse.
 pub async fn run(workers: usize, audit_logger: AuditLogger) -> Result<()> {
     let config = PipelineConfig::default();
 
@@ -228,6 +229,7 @@ pub async fn process_claimed_job(
     )
     .await
 }
+
 
 /// Traite un job unique (version pour test/intégration)
 pub async fn process_single_job(
