@@ -106,8 +106,12 @@ export const confianceLibelle: Record<LibelleConfiance, string> = {
   SANS_OBJET: "Sans objet",
 };
 
-export async function chargerAnalyse(id: string): Promise<ReponseAnalyse> {
-  const reponse = await fetch(`/api/analyses/${id}`);
+export async function chargerAnalyse(id: string, accessToken?: string): Promise<ReponseAnalyse> {
+  const headers: Record<string, string> = { Accept: "application/json" };
+  if (accessToken) {
+    headers.Authorization = `Bearer ${accessToken}`;
+  }
+  const reponse = await fetch(`/api/analyses/${id}`, { headers });
   const corps: unknown = await reponse.json().catch(() => null);
   if (reponse.status === 404) return { kind: "introuvable" };
   if (reponse.status === 409 && estObjet(corps)) {
