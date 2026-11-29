@@ -11,6 +11,8 @@
     "dev:web": "npm run dev -w @proofnews/web",
     "dev:api": "npm run dev -w @proofnews/api",
     "dev:engine": "cargo run -p proofnews-engine --features solana",
+    "start:api": "npm run start -w @proofnews/api",
+    "build:web": "npm run build -w @proofnews/web",
     "build": "npm run build -w @proofnews/web && npm run typecheck -w @proofnews/api && npm run compile -w @proofnews/contracts",
     "test:contracts": "npm run test -w @proofnews/contracts"
   },

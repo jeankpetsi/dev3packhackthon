@@ -72,23 +72,36 @@ export type StatusResponse = {
 
 async function parseResponse<T>(response: Response): Promise<T> {
   const contentType = response.headers.get("content-type") ?? "";
-  if (!contentType.includes("application/json") && !contentType.includes("+json")) {
-    const requestId = response.headers.get("x-request-id") ?? "";
-    const message = `Réponse non JSON de l’API (HTTP ${response.status}) à ${response.url}.`;
-    if (!response.ok) {
-      throw new ApiError(response.status, "HTTP_ERROR", message, requestId, null);
-    }
-    throw new Error(message);
+  const text = await response.text();
+  const requestId = response.headers.get("x-request-id") ?? "";
+
+  if (text && !contentType.includes("application/json") && !contentType.includes("+json")) {
+    const message = `Réponse non JSON de l’API (HTTP ${response.status}) à ${response.url}. Sur Render, VITE_API_URL doit pointer vers le service API (sans slash final).`;
+    throw new ApiError(response.status, "HTTP_ERROR", message, requestId, null);
   }
 
-  const body = (await response.json()) as T | ApiErrorBody;
+  let body: unknown = null;
+  if (text) {
+    try {
+      body = JSON.parse(text) as T | ApiErrorBody;
+    } catch {
+      throw new ApiError(
+        response.status,
+        "HTTP_ERROR",
+        "API injoignable ou réponse invalide. Vérifiez VITE_API_URL au build du front.",
+        requestId,
+        null,
+      );
+    }
+  }
+
   if (!response.ok) {
-    const error = body as ApiErrorBody;
+    const error = (body ?? {}) as ApiErrorBody;
     throw new ApiError(
       response.status,
       error.code ?? "HTTP_ERROR",
       error.message ?? "La requête a échoué.",
-      error.requestId ?? "",
+      error.requestId ?? requestId,
       error.details ?? null,
     );
   }
