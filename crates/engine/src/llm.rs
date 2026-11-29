@@ -118,6 +118,7 @@ impl LlmClient {
             "openai" => Box::new(OpenAiProvider::new(config.clone())?),
             "anthropic" => Box::new(AnthropicProvider::new(config.clone())?),
             "groq" => Box::new(OpenAiProvider::new(config.clone())?), // Groq est compatible OpenAI
+            "grok" => Box::new(OpenAiProvider::new(config.clone())?), // xAI Grok via OpenAI-compatible API
             _ => Box::new(MockProvider::new(config.clone())?),
         };
 
