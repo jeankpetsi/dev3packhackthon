@@ -52,7 +52,7 @@ enum Commands {
     },
     /// Exporte les métriques RTK
     RtkExport,
-    /// Test de connectivité Substrate
+    /// Test de connectivité Solana
     HealthCheck,
 }
 
@@ -75,7 +75,6 @@ async fn main() -> Result<()> {
     }
 
     let cli = Cli::parse();
-
     let rtk_config = crate::rtk_integration::RtkConfig {
         enabled: !cli.no_rtk,
         ..Default::default()
@@ -104,7 +103,7 @@ async fn main() -> Result<()> {
             rtk.export_metrics().await?;
         }
         Commands::HealthCheck => {
-            info!("Vérification santé Substrate");
+            info!("Vérification santé Solana");
         }
     }
 

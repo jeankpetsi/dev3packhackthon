@@ -514,7 +514,7 @@ async fn execute_analysis(
 
     // Vérification d'intégrité (BF-018)
     let verification_result = chain_service
-        .verify_integrity(&canonical_doc, &content_hash, "https://explorer.testnet.proofnews.io")
+        .verify_integrity(&canonical_doc, &content_hash, "https://explorer.solana.com")
         .await?;
 
     audit_logger.log(
@@ -832,8 +832,8 @@ async fn persist_result(
                 "chain_txs",
                 &json!([{
                     "fingerprint_id": fingerprint_id,
-                    "reseau": "sepolia",
-                    "chain_id": 11155111,
+                    "reseau": "solana-devnet",
+                    "chain_id": null,
                     "contrat": std::env::var("CONTRACT_ADDRESS").unwrap_or_else(|_| "non-configure".into()),
                     "tx_hash": anchor.tx_hash,
                     "bloc": anchor.block_number,
