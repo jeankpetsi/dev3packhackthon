@@ -23,6 +23,11 @@ const repoRoot = resolve(apiDir, "../..");
 dotenv.config({ path: resolve(apiDir, ".env") });
 dotenv.config({ path: resolve(repoRoot, ".env") });
 
+const corsOrigins = (process.env.CORS_ORIGINS ?? "http://localhost:5173")
+  .split(",")
+  .map((origin) => origin.trim().replace(/\/+$/, ""))
+  .filter(Boolean);
+
 const app = express();
 app.disable("x-powered-by");
 app.use(
@@ -30,7 +35,13 @@ app.use(
     crossOriginResourcePolicy: { policy: "cross-origin" },
   }),
 );
-app.use(cors());
+app.use(
+  cors({
+    origin: (origin, callback) => {
+      callback(null, !origin || corsOrigins.includes(origin));
+    },
+  }),
+);
 app.use(express.json({ limit: "1mb" }));
 
 app.use((req, res, next) => {

@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { Link, useParams } from "react-router-dom";
 import { Card, Mentions, PageTitle } from "../components/ui";
-import { apiUrl } from "../lib/api";
+import { apiDownload, apiUrl } from "../lib/api";
 import { useAuth } from "../lib/auth";
 
 type IntegriteResult = {
@@ -112,7 +112,23 @@ export function Integrite() {
 }
 
 function Resultat({ data, id }: { data: IntegriteResult; id: string }) {
+  const { session } = useAuth();
+  const [downloadError, setDownloadError] = useState<string | null>(null);
   const status = statusLabels[data.resultat];
+
+  async function telechargerPreuve() {
+    if (!session) {
+      setDownloadError("Connectez-vous pour télécharger le fichier de preuve.");
+      return;
+    }
+    try {
+      await apiDownload(`/api/analyses/${id}/preuve`, session.access_token, `preuve-${id}.json`);
+      setDownloadError(null);
+    } catch (error) {
+      setDownloadError(error instanceof Error ? error.message : "Téléchargement de la preuve impossible.");
+    }
+  }
+
   return (
     <>
       <p className={`inline-flex rounded-md border px-3 py-1.5 text-sm font-medium ${status.className}`}>
@@ -136,10 +152,11 @@ function Resultat({ data, id }: { data: IntegriteResult; id: string }) {
             Voir sur l'explorateur
           </a>
         ) : null}
-        <a href={`/api/analyses/${id}/preuve`} className="text-action">
+        <button type="button" onClick={() => void telechargerPreuve()} className="text-action">
           Télécharger le fichier de preuve
-        </a>
+        </button>
       </div>
+      {downloadError ? <p role="alert" className="text-sm text-red-700 dark:text-red-300">{downloadError}</p> : null}
     </>
   );
 }
