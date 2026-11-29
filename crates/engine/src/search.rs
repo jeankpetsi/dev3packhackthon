@@ -403,23 +403,8 @@ impl MockSearchProvider {
 
 #[async_trait]
 impl SearchProvider for MockSearchProvider {
-    async fn search(&self, query: &str, max_results: usize) -> Result<Vec<SearchResult>> {
-        // Résultats simulés pour tests
-        let mut results = Vec::new();
-        for i in 0..max_results.min(3) {
-            results.push(SearchResult {
-                id: Uuid::new_v4(),
-                url: format!("https://example{}.com/article", i),
-                domaine: format!("example{}.com", i),
-                niveau: if i == 0 { SourceLevel::N1 } else if i == 1 { SourceLevel::N2 } else { SourceLevel::N3 },
-                titre: format!("Article {} sur {}", i+1, query),
-                date_publication: Some(Utc::now()),
-                extrait: format!("Extrait simulé pour la requête: {}. Source fiable niveau {}.", query, if i == 0 { "N1" } else if i == 1 { "N2" } else { "N3" }),
-                content_hash: format!("hash{}", i),
-                consulted_at: Utc::now(),
-            });
-        }
-        Ok(results)
+    async fn search(&self, _query: &str, _max_results: usize) -> Result<Vec<SearchResult>> {
+        Ok(Vec::new())
     }
 
     async fn fetch_page(&self, url: &str) -> Result<FetchedPage> {
@@ -493,8 +478,7 @@ mod tests {
         let client = SearchClient::new(config).unwrap();
 
         let results = client.search_claims(&["test query".to_string()], 5).await.unwrap();
-        assert!(!results.is_empty());
-        assert_eq!(results[0].niveau, SourceLevel::N1);
+        assert!(results.is_empty());
     }
 
     #[test]

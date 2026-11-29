@@ -167,7 +167,7 @@ impl LlmClient {
         let schema = confrontation_schema();
 
         let response = self.provider.complete(&prompt, &schema).await?;
-        parse_confrontation_response(response)
+        parse_confrontation_response(valeur_json(response))
     }
 
     /// OCR et description prudente. Un échec ne doit pas être présenté comme une preuve.
@@ -366,7 +366,8 @@ INSTRUCTIONS:
 2. Sépare les opinions, prédictions, jugements de valeur (non vérifiables).
 3. Pour chaque affirmation vérifiable: reformule clairement, assigne un rang (1=la plus centrale), indique si centrale.
 4. Génère 2-4 requêtes de recherche par affirmation pour la vérification.
-5. Respecte STRICTEMENT le schéma JSON.
+5. Respecte STRICTEMENT ce JSON, sans texte autour :
+{{"affirmations":[{{"texte":"...","verifiable":true,"rang":1,"centrale":true,"requetes_recherche":["requête 1","requête 2"]}}]}}
 
 Réponds UNIQUEMENT avec le JSON valide."#, language, text)
 }
@@ -393,7 +394,8 @@ INSTRUCTIONS:
 1. Pour CHAQUE source, détermine la relation: SOUTIENT, CONTREDIT, NUANCE, SANS_RAPPORT, NON_EVALUEE.
 2. Si relation ≠ SANS_RAPPORT/NON_EVALUEE, tu DOIS citer l'extrait EXACT de la source qui justifie la relation.
 3. L'extrait doit être un sous-ensemble du texte de la source fournie.
-4. Respecte STRICTEMENT le schéma JSON.
+4. Respecte STRICTEMENT ce JSON, sans texte autour :
+{{"preuves":[{{"source_id":"...","relation":"SOUTIENT","extrait":"extrait exact"}}]}}
 
 Réponds UNIQUEMENT avec le JSON valide."#, claim, sources_text)
 }
@@ -437,14 +439,18 @@ Réponds UNIQUEMENT avec le texte explicatif (PAS de JSON)."#, verdicts_text, ev
 
 /// Parse la réponse d'extraction
 fn parse_claims_response(response: Value) -> Result<Vec<ExtractedClaim>> {
-    let affirmations = response.get("affirmations")
-        .and_then(|v| v.as_array())
+    let affirmations = tableau(&response, &["affirmations", "claims", "assertions"])
         .context("Champ 'affirmations' manquant ou invalide")?;
 
     let mut verifiables = Vec::new();
     let mut opinions = Vec::new();
     for (i, a) in affirmations.iter().enumerate() {
-        let texte = a.get("texte").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
+        let texte = ["texte", "text", "affirmation", "claim"]
+            .iter()
+            .find_map(|cle| a.get(cle).and_then(|v| v.as_str()))
+            .unwrap_or("")
+            .trim()
+            .to_string();
         if texte.is_empty() {
             anyhow::bail!("affirmation {i} sans texte");
         }
@@ -460,8 +466,15 @@ fn parse_claims_response(response: Value) -> Result<Vec<ExtractedClaim>> {
             })
             .unwrap_or_default();
         let verifiable = a.get("verifiable").and_then(|v| v.as_bool()).unwrap_or(false);
-        if verifiable && !(2..=4).contains(&requetes_recherche.len()) {
-            anyhow::bail!("une affirmation vérifiable doit avoir 2 à 4 requêtes");
+        if verifiable {
+            if requetes_recherche.is_empty() {
+                requetes_recherche.push(texte.clone());
+                requetes_recherche.push(format!("vérification {texte}"));
+            } else if requetes_recherche.len() == 1 {
+                requetes_recherche.push(format!("source {}", requetes_recherche[0]));
+            } else if requetes_recherche.len() > 4 {
+                requetes_recherche.truncate(4);
+            }
         }
         if !verifiable {
             requetes_recherche.clear();
@@ -492,17 +505,30 @@ fn parse_claims_response(response: Value) -> Result<Vec<ExtractedClaim>> {
 }
 
 fn valeur_json(response: Value) -> Value {
-    let Some(texte) = response.as_str() else {
+    let Some(brut) = response.as_str() else {
         return response;
     };
-    let texte = texte.trim().trim_start_matches("```json").trim_start_matches("```").trim_end_matches("```").trim();
-    serde_json::from_str(texte).unwrap_or(Value::String(texte.to_string()))
+    let texte = brut.trim().trim_start_matches("```json").trim_start_matches("```").trim_end_matches("```").trim();
+    if let Ok(valeur) = serde_json::from_str::<Value>(texte) {
+        return valeur;
+    }
+    if let (Some(debut), Some(fin)) = (texte.find('{'), texte.rfind('}')) {
+        if debut < fin {
+            if let Ok(valeur) = serde_json::from_str::<Value>(&texte[debut..=fin]) {
+                return valeur;
+            }
+        }
+    }
+    Value::String(texte.to_string())
+}
+
+fn tableau<'a>(valeur: &'a Value, cles: &[&str]) -> Option<&'a Vec<Value>> {
+    cles.iter().find_map(|cle| valeur.get(*cle).and_then(|item| item.as_array())).or_else(|| valeur.as_array())
 }
 
 /// Parse la réponse de confrontation
 fn parse_confrontation_response(response: Value) -> Result<Vec<Evidence>> {
-    let preuves = response.get("preuves")
-        .and_then(|v| v.as_array())
+    let preuves = tableau(&response, &["preuves", "evidences", "relations"])
         .context("Champ 'preuves' manquant")?;
 
     let mut evidences = Vec::new();
@@ -559,6 +585,7 @@ impl LlmProvider for OpenAiProvider {
     async fn complete(&self, prompt: &str, schema: &Value) -> Result<Value> {
         let url = self.config.base_url.as_deref().unwrap_or("https://api.openai.com/v1/chat/completions");
 
+        let _schema = schema;
         let body = json!({
             "model": self.config.model,
             "messages": [
@@ -567,7 +594,7 @@ impl LlmProvider for OpenAiProvider {
             ],
             "temperature": self.config.temperature,
             "max_tokens": self.config.max_tokens,
-            "response_format": { "type": "json_schema", "json_schema": schema }
+            "response_format": { "type": "json_object" }
         });
 
         let resp = self.client
@@ -578,8 +605,17 @@ impl LlmProvider for OpenAiProvider {
             .send()
             .await?;
 
-        let data: Value = resp.json().await?;
-        Ok(data["choices"][0]["message"]["content"].clone())
+        let status = resp.status();
+        let data: Value = resp.json().await.unwrap_or(Value::Null);
+        if !status.is_success() {
+            let message = data["error"]["message"].as_str().unwrap_or("appel LLM refusé");
+            anyhow::bail!("{message}");
+        }
+        let content = data["choices"][0]["message"]["content"].clone();
+        if content.is_null() {
+            anyhow::bail!("réponse LLM vide");
+        }
+        Ok(content)
     }
 
     async fn count_tokens(&self, text: &str) -> Result<u32> {

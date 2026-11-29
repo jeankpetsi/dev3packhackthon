@@ -97,6 +97,8 @@ pub struct AnalysisJob {
     pub creee_le: DateTime<Utc>,
 }
 
+pub type JobPayload = AnalysisJob;
+
 /// Résultat complet d'une analyse
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AnalysisResult {
@@ -432,6 +434,9 @@ async fn execute_analysis(
     for claim in &claims {
         if claim.verifiable {
             let sources = claim_sources.get(&claim.id).cloned().unwrap_or_default();
+            if sources.is_empty() {
+                continue;
+            }
             let mut claim_evidences = confront_sources(llm_client, &claim.texte, &sources).await?;
             for evidence in &mut claim_evidences {
                 evidence.claim_id = claim.id;
@@ -509,7 +514,7 @@ async fn execute_analysis(
 
     // Vérification d'intégrité (BF-018)
     let verification_result = chain_service
-        .verify_integrity(&canonical_doc, &content_hash, "https://explorer.testnet.proofnews.io")
+        .verify_integrity(&canonical_doc, &content_hash, "https://explorer.solana.com")
         .await?;
 
     audit_logger.log(
@@ -827,8 +832,8 @@ async fn persist_result(
                 "chain_txs",
                 &json!([{
                     "fingerprint_id": fingerprint_id,
-                    "reseau": "sepolia",
-                    "chain_id": 11155111,
+                    "reseau": "solana-devnet",
+                    "chain_id": null,
                     "contrat": std::env::var("CONTRACT_ADDRESS").unwrap_or_else(|_| "non-configure".into()),
                     "tx_hash": anchor.tx_hash,
                     "bloc": anchor.block_number,
