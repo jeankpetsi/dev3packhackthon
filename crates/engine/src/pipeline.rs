@@ -97,6 +97,8 @@ pub struct AnalysisJob {
     pub creee_le: DateTime<Utc>,
 }
 
+pub type JobPayload = AnalysisJob;
+
 /// Résultat complet d'une analyse
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AnalysisResult {
@@ -432,6 +434,9 @@ async fn execute_analysis(
     for claim in &claims {
         if claim.verifiable {
             let sources = claim_sources.get(&claim.id).cloned().unwrap_or_default();
+            if sources.is_empty() {
+                continue;
+            }
             let mut claim_evidences = confront_sources(llm_client, &claim.texte, &sources).await?;
             for evidence in &mut claim_evidences {
                 evidence.claim_id = claim.id;

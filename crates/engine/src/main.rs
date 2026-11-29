@@ -71,7 +71,7 @@ async fn main() -> Result<()> {
         dotenvy::from_path(&env_path).ok();
         info!("Configuration chargée depuis: {}", env_path.display());
     } else {
-        dotenv().ok(); // Fallback sur .env standard
+        dotenvy::dotenv().ok();
     }
 
     let cli = Cli::parse();

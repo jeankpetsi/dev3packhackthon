@@ -137,7 +137,12 @@ impl Default for AuditConfig {
             service_role_key: std::env::var("SUPABASE_SERVICE_ROLE").unwrap_or_default(),
             batch_size: 50,
             flush_interval_ms: 5000,
-            local_fallback_path: Some("/tmp/audit_fallback.jsonl".to_string()),
+            local_fallback_path: Some(
+                std::env::temp_dir()
+                    .join("proofnews_audit_fallback.jsonl")
+                    .to_string_lossy()
+                    .into_owned(),
+            ),
         }
     }
 }

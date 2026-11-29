@@ -197,6 +197,26 @@ pub struct MediaFacts {
     pub notes: Vec<String>,
 }
 
+async fn normalize_image(texte: &str, contexte: Option<&str>) -> Result<NormalizationResult> {
+    let document = media_document("Image", &[], texte, contexte.unwrap_or(""), "", &[]);
+    Ok(NormalizationResult {
+        content_type: ContentType::Image,
+        normalized: normalized_from_notes(document),
+        original_url: None,
+        warnings: vec!["Le fichier image n'est pas relu par ce chemin.".into()],
+    })
+}
+
+async fn normalize_video(texte: &str, contexte: Option<&str>) -> Result<NormalizationResult> {
+    let document = media_document("Vidéo", &[], texte, contexte.unwrap_or(""), "", &[]);
+    Ok(NormalizationResult {
+        content_type: ContentType::Video,
+        normalized: normalized_from_notes(document),
+        original_url: None,
+        warnings: vec!["Le fichier vidéo n'est pas relu par ce chemin.".into()],
+    })
+}
+
 pub fn inspect_image(bytes: &[u8]) -> Result<MediaFacts> {
     if bytes.len() >= 3 && bytes[0] == 0xff && bytes[1] == 0xd8 && bytes[2] == 0xff {
         let mut notes = vec!["Format JPEG.".into()];
@@ -342,22 +362,6 @@ fn jpeg_exif_notes(bytes: &[u8]) -> Vec<String> {
     vec!["Aucune métadonnée EXIF. C'est fréquent après un partage, et ce n'est pas un indice de manipulation.".into()]
 }
 
-pub fn normalized_from_notes(text: String) -> NormalizedContent {
-    let cleaned = clean_text(&text);
-    let language = detect_language(&cleaned).unwrap_or_else(|| "und".to_string());
-    let mut metadata = HashMap::new();
-    let signals = alert_signals(&cleaned);
-    if !signals.is_empty() {
-        metadata.insert("signaux_alerte".to_string(), signals.join(","));
-    }
-    NormalizedContent {
-        text: cleaned,
-        language,
-        metadata,
-        content_hash_bytes: compute_content_hash(&cleaned),
-    }
-}
-
 pub fn media_document(kind: &str, notes: &[String], caption: &str, contexte: &str, observation: &str, warnings: &[String]) -> String {
     let mut parts = vec![format!(
         "{kind}. Les indices ci-dessous ne concluent pas à une manipulation ni à l'authenticité du média."
@@ -452,6 +456,23 @@ fn alert_signals(texte: &str) -> Vec<String> {
         signals.push("absence_de_source".into());
     }
     signals
+}
+
+pub fn normalized_from_notes(text: String) -> NormalizedContent {
+    let cleaned = clean_text(&text);
+    let language = detect_language(&cleaned).unwrap_or_else(|| "und".to_string());
+    let mut metadata = HashMap::new();
+    let signals = alert_signals(&cleaned);
+    if !signals.is_empty() {
+        metadata.insert("signaux_alerte".to_string(), signals.join(","));
+    }
+    let content_hash_bytes = compute_content_hash(&cleaned);
+    NormalizedContent {
+        text: cleaned,
+        language,
+        metadata,
+        content_hash_bytes,
+    }
 }
 
 fn extract_meta(doc: &Html, attr: &str, value: &str) -> Option<String> {
