@@ -3,7 +3,7 @@
 import { randomUUID } from "node:crypto";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import cors from "cors";
+import cors, { type CorsOptions } from "cors";
 import dotenv from "dotenv";
 import express from "express";
 import type { NextFunction, Request, Response } from "express";
@@ -23,14 +23,43 @@ const repoRoot = resolve(apiDir, "../..");
 dotenv.config({ path: resolve(apiDir, ".env") });
 dotenv.config({ path: resolve(repoRoot, ".env") });
 
+function corsOrigin(): CorsOptions["origin"] {
+  const raw = [process.env.FRONTEND_URL, process.env.CORS_ORIGIN, process.env.CORS_ORIGINS]
+    .filter(Boolean)
+    .join(",");
+  const allowed = raw
+    .split(",")
+    .map((value) => value.trim().replace(/\/+$/, ""))
+    .filter(Boolean);
+  if (allowed.length === 0) {
+    return true;
+  }
+  return (origin, callback) => {
+    if (!origin) {
+      callback(null, true);
+      return;
+    }
+    callback(null, allowed.includes(origin.replace(/\/+$/, "")));
+  };
+}
+
 const app = express();
 app.disable("x-powered-by");
+app.set("trust proxy", 1);
 app.use(
   helmet({
     crossOriginResourcePolicy: { policy: "cross-origin" },
+    crossOriginEmbedderPolicy: false,
   }),
 );
-app.use(cors());
+app.use(
+  cors({
+    origin: corsOrigin(),
+    methods: ["GET", "HEAD", "PUT", "PATCH", "POST", "DELETE", "OPTIONS"],
+    allowedHeaders: ["Content-Type", "Authorization", "Accept"],
+    maxAge: 86400,
+  }),
+);
 app.use(express.json({ limit: "1mb" }));
 
 app.use((req, res, next) => {
@@ -51,13 +80,21 @@ if (isSupabaseConfigured()) {
   });
 }
 
-app.get("/health", (_req, res) => {
-  res.json({
+function healthPayload() {
+  return {
     status: "ok",
     verdictCodes,
     canonicalReady: typeof canonicalize === "function",
     supabaseConfigured: isSupabaseConfigured(),
-  });
+  };
+}
+
+app.get("/", (_req, res) => {
+  res.json(healthPayload());
+});
+
+app.get("/health", (_req, res) => {
+  res.json(healthPayload());
 });
 
 app.use("/api", apiRouter);
@@ -75,6 +112,7 @@ app.use((err: unknown, req: Request, res: Response, _next: NextFunction) => {
 });
 
 const port = Number(process.env.PORT ?? 4000);
-app.listen(port, () => {
-  console.log(`API ProofNews sur le port ${port}`);
+const host = process.env.HOST ?? "0.0.0.0";
+app.listen(port, host, () => {
+  console.log(`API ProofNews sur ${host}:${port}`);
 });
