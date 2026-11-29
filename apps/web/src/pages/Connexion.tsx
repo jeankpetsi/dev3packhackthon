@@ -1,7 +1,7 @@
 import { useState, type FormEvent } from "react";
 import { Link, Navigate, useNavigate } from "react-router-dom";
 import { Button, Card, Field, PageTitle, champ } from "../components/ui";
-import { ApiError, apiPost, type LoginResponse } from "../lib/api";
+import { ApiConnectionError, ApiError, apiPost, apiUrl, type LoginResponse } from "../lib/api";
 import { useAuth } from "../lib/auth";
 import { supabase } from "../lib/supabase";
 
@@ -46,7 +46,15 @@ export function Connexion() {
         setError(err.message);
         return;
       }
-      setError("Impossible de joindre l’API.");
+      if (err instanceof ApiConnectionError) {
+        setError(err.message);
+        return;
+      }
+      if (err instanceof Error) {
+        setError(err.message);
+        return;
+      }
+      setError(`Erreur inattendue pendant l’appel à ${apiUrl("/api/auth/login")}.`);
     } finally {
       setPending(false);
     }
