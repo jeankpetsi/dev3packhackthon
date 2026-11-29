@@ -32,7 +32,6 @@ solana-sdk = { version = "2", optional = true }
 solana-client = { version = "2", optional = true }
 bs58 = "0.5"
 
-
 [features]
 default = ["mock"]
 mock = []

@@ -111,7 +111,11 @@ router.post("/analyses/:id/verify", withAuth, async (req: Request, res: Response
 
   // Si on a une tx confirmée, on peut aussi checker on-chain (optionnel)
   let onChainStatus = "NON_VERIFIABLE";
-  const { data: tx } = await supabase.from("chain_txs").select("tx_hash, bloc, statut").eq("fingerprint_id", record.id).single();
+  const { data: tx } = await supabase
+    .from("chain_txs")
+    .select("tx_hash, block_number:bloc, statut")
+    .eq("fingerprint_id", record.id)
+    .single();
   if (tx && tx.statut === "CONFIRMED") {
     // TODO: Appel RPC get_record pour vérification complète
     onChainStatus = localMatch && contentMatch ? "INTEGRE" : "ALTEREE";
