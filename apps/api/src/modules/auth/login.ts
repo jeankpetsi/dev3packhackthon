@@ -34,7 +34,11 @@ export async function isEmailLocked(emailNorm: string): Promise<boolean> {
     .eq("email_norm", emailNorm)
     .maybeSingle();
 
+  // If table doesn't exist (PGRST116), treat as no lockout
   if (error) {
+    if (error.code === "PGRST116" || error.message?.includes("relation") && error.message?.includes("does not exist")) {
+      return false;
+    }
     throw error;
   }
   const row = data as LockoutRow | null;
@@ -51,7 +55,11 @@ async function loadLockout(emailNorm: string): Promise<LockoutRow | null> {
     .select("email_norm, echecs, verrou_jusqu_a")
     .eq("email_norm", emailNorm)
     .maybeSingle();
+  // If table doesn't exist, return null (no lockout)
   if (error) {
+    if (error.code === "PGRST116" || error.message?.includes("relation") && error.message?.includes("does not exist")) {
+      return null;
+    }
     throw error;
   }
   return data as LockoutRow | null;
@@ -70,7 +78,11 @@ async function recordFailure(emailNorm: string): Promise<{ locked: boolean }> {
     echecs,
     verrou_jusqu_a,
   });
+  // If table doesn't exist, skip recording (no lockout tracking)
   if (error) {
+    if (error.code === "PGRST116" || error.message?.includes("relation") && error.message?.includes("does not exist")) {
+      return { locked: false };
+    }
     throw error;
   }
   return { locked };
@@ -81,7 +93,11 @@ async function clearFailures(emailNorm: string): Promise<void> {
     .from("auth_lockouts")
     .delete()
     .eq("email_norm", emailNorm);
+  // If table doesn't exist, skip clearing
   if (error) {
+    if (error.code === "PGRST116" || error.message?.includes("relation") && error.message?.includes("does not exist")) {
+      return;
+    }
     throw error;
   }
 }

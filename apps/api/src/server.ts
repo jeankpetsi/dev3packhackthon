@@ -31,6 +31,13 @@ function corsOrigin(): CorsOptions["origin"] {
     .split(",")
     .map((value) => value.trim().replace(/\/+$/, ""))
     .filter(Boolean);
+
+  // In production, also allow the Render URL pattern
+  const renderUrl = process.env.RENDER_EXTERNAL_URL;
+  if (renderUrl) {
+    allowed.push(renderUrl.replace(/\/+$/, ""));
+  }
+
   if (allowed.length === 0) {
     return true;
   }
@@ -39,7 +46,8 @@ function corsOrigin(): CorsOptions["origin"] {
       callback(null, true);
       return;
     }
-    callback(null, allowed.includes(origin.replace(/\/+$/, "")));
+    const normalizedOrigin = origin.replace(/\/+$/, "");
+    callback(null, allowed.includes(normalizedOrigin));
   };
 }
 

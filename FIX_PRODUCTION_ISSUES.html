@@ -1,0 +1,182 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Fix Production Issues - ProofNews</title>
+    <style>
+        @media print {
+            @page { margin: 2cm; }
+            body { font-size: 11pt; }
+            .no-print { display: none; }
+            .page-break { page-break-before: always; }
+        }
+        * { box-sizing: border-box; }
+        body {
+            font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
+            line-height: 1.6;
+            color: #1f2937;
+            max-width: 800px;
+            margin: 0 auto;
+            padding: 40px 20px;
+        }
+        h1 { font-size: 2rem; color: #111827; border-bottom: 3px solid #2563eb; padding-bottom: 0.5rem; margin-bottom: 1.5rem; }
+        h2 { font-size: 1.5rem; color: #1f2937; margin-top: 2rem; margin-bottom: 1rem; border-left: 4px solid #2563eb; padding-left: 1rem; }
+        h3 { font-size: 1.25rem; color: #374151; margin-top: 1.5rem; margin-bottom: 0.75rem; }
+        h4 { font-size: 1.1rem; color: #4b5563; margin-top: 1rem; margin-bottom: 0.5rem; }
+        table { width: 100%; border-collapse: collapse; margin: 1rem 0; font-size: 0.9rem; }
+        th, td { border: 1px solid #d1d5db; padding: 0.5rem 0.75rem; text-align: left; }
+        th { background-color: #f3f4f6; font-weight: 600; }
+        tr:nth-child(even) { background-color: #f9fafb; }
+        code { background: #f3f4f6; padding: 0.125rem 0.375rem; border-radius: 4px; font-family: 'Monaco', 'Menlo', 'Ubuntu Mono', monospace; font-size: 0.875em; }
+        pre { background: #1f2937; color: #e5e7eb; padding: 1rem; border-radius: 8px; overflow-x: auto; margin: 1rem 0; }
+        pre code { background: none; padding: 0; color: inherit; }
+        .badge { display: inline-block; padding: 0.125rem 0.5rem; border-radius: 9999px; font-size: 0.75rem; font-weight: 600; }
+        .badge-error { background: #fef2f2; color: #dc2626; }
+        .badge-fix { background: #f0fdf4; color: #16a34a; }
+        .badge-action { background: #fffbeb; color: #d97706; }
+        .card { border: 1px solid #e5e7eb; border-radius: 8px; padding: 1.5rem; margin: 1rem 0; background: #fafafa; }
+        .card h3 { margin-top: 0; }
+        .checklist { list-style: none; padding: 0; }
+        .checklist li { padding: 0.5rem 0; border-bottom: 1px solid #e5e7eb; display: flex; align-items: center; gap: 0.5rem; }
+        .checklist li:last-child { border-bottom: none; }
+        .checklist input[type="checkbox"] { width: 1.25rem; height: 1.25rem; accent-color: #2563eb; }
+        .footer { margin-top: 3rem; padding-top: 1rem; border-top: 1px solid #e5e7eb; text-align: center; color: #6b7280; font-size: 0.875rem; }
+        .print-btn { position: fixed; top: 1rem; right: 1rem; padding: 0.75rem 1.5rem; background: #2563eb; color: white; border: none; border-radius: 6px; cursor: pointer; font-size: 1rem; z-index: 100; }
+        .print-btn:hover { background: #1d4ed8; }
+    </style>
+</head>
+<body>
+    <button class="print-btn no-print" onclick="window.print()">🖨️ Imprimer / Sauvegarder en PDF</button>
+
+    <h1>Fix Production Issues — ProofNews</h1>
+    <p><strong>Date :</strong> 2 décembre 2026 | <strong>Environnement :</strong> Render (API + Web) + Supabase</p>
+
+    <h2>📋 Problèmes identifiés depuis les logs d'erreur</h2>
+    <table>
+        <thead>
+            <tr><th>Erreur</th><th>Endpoint</th><th>Cause racine</th></tr>
+        </thead>
+        <tbody>
+            <tr><td><span class="badge badge-error">500</span></td><td><code>/api/auth/login</code></td><td>Table <code>auth_lockouts</code> manquante dans Supabase production (migration non appliquée)</td></tr>
+            <tr><td><span class="badge badge-error">401</span></td><td><code>/api/analyses</code></td><td>Login échoue → pas de token valide ; CORS mal configuré pour l'URL de prod</td></tr>
+            <tr><td><span class="badge badge-error">422</span></td><td><code>supabase.co/auth/v1/signup</code></td><td>Validation Supabase (utilisateur existe déjà / politique de mot de passe)</td></tr>
+            <tr><td><span class="badge badge-error">404</span></td><td>Divers</td><td>Routes manquantes ou CORS bloquant les requêtes</td></tr>
+        </tbody>
+    </table>
+
+    <h2>🔧 Corrections de code appliquées (auto)</h2>
+
+    <div class="card">
+        <h3><span class="badge badge-fix">FIX</span> apps/api/src/modules/auth/login.ts</h3>
+        <p>Gestion résiliente du verrouillage de compte : le code gère maintenant gracieusement l'absence de la table <code>auth_lockouts</code> (erreur <code>PGRST116</code>).</p>
+        <ul>
+            <li><code>isEmailLocked()</code> : retourne <code>false</code> si la table n'existe pas</li>
+            <li><code>loadLockout()</code> : retourne <code>null</code> si la table n'existe pas</li>
+            <li><code>recordFailure()</code> : ignore l'enregistrement si la table n'existe pas</li>
+            <li><code>clearFailures()</code> : ignore la suppression si la table n'existe pas</li>
+        </ul>
+        <p><strong>Résultat :</strong> Le login fonctionne même si la migration n'a pas été appliquée. Le verrouillage est simplement désactivé jusqu'à ce que la table existe.</p>
+    </div>
+
+    <div class="card">
+        <h3><span class="badge badge-fix">FIX</span> apps/api/src/server.ts</h3>
+        <p>Support de <code>RENDER_EXTERNAL_URL</code> dans la configuration CORS.</p>
+        <pre><code>const renderUrl = process.env.RENDER_EXTERNAL_URL;
+if (renderUrl) {
+  allowed.push(renderUrl.replace(/\/+$/, ""));
+}</code></pre>
+        <p><strong>Résultat :</strong> L'URL de déploiement Render est automatiquement autorisée en CORS.</p>
+    </div>
+
+    <div class="page-break"></div>
+
+    <h2>🎯 Actions manuelles requises en production</h2>
+
+    <h3>1. Appliquer la migration manquante dans Supabase</h3>
+    <p>Allez dans <strong>Supabase Dashboard → SQL Editor</strong> et exécutez :</p>
+    <pre><code>-- Créer la table auth_lockouts
+create table if not exists public.auth_lockouts (
+  email_norm text primary key,
+  echecs integer not null default 0,
+  verrou_jusqu_a timestamptz
+);
+
+alter table public.auth_lockouts enable row level security;
+
+-- Accorder l'accès au service_role (requis par l'API)
+grant all on public.auth_lockouts to service_role;</code></pre>
+
+    <h3>2. Configurer les variables d'environnement dans Render Dashboard</h3>
+
+    <h4>Service <code>proofnews-api</code></h4>
+    <table>
+        <thead><tr><th>Variable</th><th>Valeur</th><th>Source</th></tr></thead>
+        <tbody>
+            <tr><td><code>FRONTEND_URL</code></td><td><code>https://dev3packhackthon.onrender.com</code></td><td>Votre URL frontend réelle</td></tr>
+            <tr><td><code>SUPABASE_URL</code></td><td><code>https://ajvqbvnptwxphajjmjsw.supabase.co</code></td><td>Depuis <code>.env</code></td></tr>
+            <tr><td><code>SUPABASE_SERVICE_ROLE</code></td><td><code>eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9...</code></td><td>Depuis <code>.env</code> (clé service_role)</td></tr>
+            <tr><td><code>SUPABASE_ANON_KEY</code></td><td><code>sb_publishable_aZma48aG3yftfZqwn0U1sw_8gBzpCmA</code></td><td>Depuis <code>.env</code></td></tr>
+        </tbody>
+    </table>
+
+    <h4>Service <code>proofnews-web</code></h4>
+    <table>
+        <thead><tr><th>Variable</th><th>Valeur</th><th>Source</th></tr></thead>
+        <tbody>
+            <tr><td><code>VITE_API_URL</code></td><td><code>https://dev3packhackthon.onrender.com</code></td><td>Votre URL API</td></tr>
+            <tr><td><code>VITE_SUPABASE_URL</code></td><td><code>https://ajvqbvnptwxphajjmjsw.supabase.co</code></td><td>Depuis <code>.env</code></td></tr>
+            <tr><td><code>VITE_SUPABASE_ANON_KEY</code></td><td><code>sb_publishable_aZma48aG3yftfZqwn0U1sw_8gBzpCmA</code></td><td>Depuis <code>.env</code></td></tr>
+        </tbody>
+    </table>
+
+    <h3>3. Configurer Supabase Auth</h3>
+    <p>Dans <strong>Supabase Dashboard → Authentication → Settings</strong> :</p>
+    <ul class="checklist">
+        <li><input type="checkbox"> <strong>Site URL :</strong> <code>https://dev3packhackthon.onrender.com</code></li>
+        <li><input type="checkbox"> <strong>Redirect URLs :</strong> Ajouter <code>https://dev3packhackthon.onrender.com/**</code></li>
+        <li><input type="checkbox"> <strong>Email Confirmations :</strong> Vérifier si activé (cause erreur 422 si user existe)</li>
+        <li><input type="checkbox"> <strong>Password Requirements :</strong> Minimum 10 caractères (imposé par le frontend)</li>
+    </ul>
+
+    <div class="page-break"></div>
+
+    <h2>✅ Checklist de validation post-déploiement</h2>
+    <ul class="checklist">
+        <li><input type="checkbox"> <strong>Health check :</strong> <code>GET https://dev3packhackthon.onrender.com/health</code> → 200 OK</li>
+        <li><input type="checkbox"> <strong>Login :</strong> <code>POST /api/auth/login</code> avec credentials valides → 200 + tokens</li>
+        <li><input type="checkbox"> <strong>Signup :</strong> <code>POST /auth/v1/signup</code> → 200 (ou erreur appropriée)</li>
+        <li><input type="checkbox"> <strong>Requête authentifiée :</strong> <code>GET /api/analyses</code> avec Bearer token → 200</li>
+        <li><input type="checkbox"> <strong>CORS :</strong> Frontend peut appeler l'API depuis l'URL de production</li>
+    </ul>
+
+    <h2>🔍 Commandes de test</h2>
+    <pre><code># Test health
+curl https://dev3packhackthon.onrender.com/health
+
+# Test login (remplacer par de vrais identifiants)
+curl -X POST https://dev3packhackthon.onrender.com/api/auth/login \
+  -H "Content-Type: application/json" \
+  -d '{"email":"test@example.com","password":"password123"}'
+
+# Test endpoint authentifié (remplacer YOUR_TOKEN)
+curl -H "Authorization: Bearer YOUR_TOKEN" \
+  https://dev3packhackthon.onrender.com/api/analyses</code></pre>
+
+    <h2>📁 Fichiers modifiés</h2>
+    <table>
+        <thead><tr><th>Fichier</th><th>Modification</th></tr></thead>
+        <tbody>
+            <tr><td><code>apps/api/src/modules/auth/login.ts</code></td><td>Gestion résiliente table manquante (PGRST116)</td></tr>
+            <tr><td><code>apps/api/src/server.ts</code></td><td>Support RENDER_EXTERNAL_URL dans CORS</td></tr>
+            <tr><td><code>FIX_PRODUCTION_ISSUES.md</code></td><td>Documentation Markdown</td></tr>
+            <tr><td><code>FIX_PRODUCTION_ISSUES.html</code></td><td>Cette page (imprimable en PDF)</td></tr>
+        </tbody>
+    </table>
+
+    <div class="footer">
+        <p>Document généré le 2 décembre 2026 — ProofNews Hackathon</p>
+        <p>Pour imprimer en PDF : Cliquer sur <strong>🖨️ Imprimer / Sauvegarder en PDF</strong> ou Ctrl+P</p>
+    </div>
+</body>
+</html>
